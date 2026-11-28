@@ -8,6 +8,10 @@ use warptalk_kernel::ParticipantId;
 /// `speak_language` of a listen-only participant (e.g. a bridge viewer): never a route source.
 pub const LISTEN_ONLY: &str = "none";
 
+/// Detected per utterance: an "auto" speaker never shares a language with an "auto" listener in
+/// advance, so the pair still gets a route (otherwise the speaker is never transcribed).
+pub const AUTO: &str = "auto";
+
 /// A CONNECTED participant as seen by the planner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteSpeaker {
@@ -60,7 +64,7 @@ pub fn plan_routes(participants: &[RouteSpeaker], existing: &[ExistingRoute]) ->
         for l in participants {
             if s.id == l.id
                 || s.speak_language == LISTEN_ONLY
-                || s.speak_language == l.listen_language
+                || (s.speak_language == l.listen_language && s.speak_language != AUTO)
             {
                 continue;
             }
@@ -110,6 +114,25 @@ mod tests {
         assert_eq!(plan.add.len(), 1);
         assert_eq!(plan.add[0].source, standin.id);
         assert_eq!(plan.add[0].target, viewer.id);
+    }
+
+    #[test]
+    fn auto_speaker_keeps_a_route_to_an_auto_listener() {
+        let host = sp(AUTO, "vi", false);
+        let bridge = sp(AUTO, AUTO, false);
+        let plan = plan_routes(&[host.clone(), bridge.clone()], &[]);
+        assert_eq!(plan.add.len(), 2);
+        assert!(
+            plan.add
+                .iter()
+                .any(|r| r.source == host.id && r.target == bridge.id)
+        );
+    }
+
+    #[test]
+    fn same_fixed_language_gets_no_route() {
+        let plan = plan_routes(&[sp("vi", "vi", false), sp("vi", "vi", false)], &[]);
+        assert!(plan.add.is_empty());
     }
 
     fn sp(speak: &str, listen: &str, clone: bool) -> RouteSpeaker {
