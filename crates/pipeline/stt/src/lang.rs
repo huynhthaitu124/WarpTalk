@@ -237,6 +237,46 @@ pub fn resolve_language(
     }
 }
 
+/// Shortest line (words) whose text may overrule a declared or script-guessed label: one or
+/// two words ("OK", "Hi anh") are said in every language of a vi/en meeting and prove nothing.
+pub const RELABEL_MIN_WORDS: usize = 3;
+/// Least evidence (see [`detect`]) for a relabel.
+const RELABEL_MIN_EVIDENCE: f32 = 2.0;
+
+/// The language a line's *text* is written in when it clearly contradicts `label` (the
+/// speaker's declared language, or the script guess); `None` keeps `label`.
+///
+/// Only vi <-> en, and only when the meeting has both (`candidates`: declared + heard, base
+/// codes), so it never proposes a language nobody here speaks. Code-switched text (`Mixed`) and
+/// short lines keep their label. Fixes the two failures of label-by-declaration: plain English
+/// from a speaker declared `vi` (the Meet side of a bridge room) labelled `vi` and so never
+/// translated for Vietnamese readers, and Vietnamese from a speaker declared `en`.
+pub fn relabel(
+    text: &str,
+    label: &str,
+    candidates: &[String],
+    cfg: &LangDetectConfig,
+) -> Option<&'static str> {
+    let label = base(label);
+    if label != "vi" && label != "en" {
+        return None;
+    }
+    let has = |l: &str| candidates.iter().any(|c| base(c) == l);
+    if !(has("vi") && has("en")) || words(text).count() < RELABEL_MIN_WORDS {
+        return None;
+    }
+    let strict = LangDetectConfig {
+        min_evidence: cfg.min_evidence.max(RELABEL_MIN_EVIDENCE),
+        ..cfg.clone()
+    };
+    let found = match detect(text, &strict) {
+        Detected::Vi => "vi",
+        Detected::En => "en",
+        Detected::Mixed(_) | Detected::Unknown => return None,
+    };
+    (found != label).then_some(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,6 +407,53 @@ mod tests {
         assert_eq!(
             resolve_language("こんにちは", Some("ja"), &allowed, false, &cfg()),
             "ja"
+        );
+    }
+
+    #[test]
+    fn relabel_english_from_a_vi_speaker() {
+        assert_eq!(
+            relabel("Morning is great today.", "vi", &vi_en(), &cfg()),
+            Some("en")
+        );
+        assert_eq!(
+            relabel("Let's move on to the next item", "vi", &vi_en(), &cfg()),
+            Some("en")
+        );
+    }
+
+    #[test]
+    fn relabel_vietnamese_from_an_en_speaker() {
+        assert_eq!(
+            relabel("Anh làm gì vậy?", "en", &vi_en(), &cfg()),
+            Some("vi")
+        );
+    }
+
+    #[test]
+    fn relabel_keeps_code_switching_short_lines_and_other_rooms() {
+        // Vietnamese with English terms stays Vietnamese.
+        assert_eq!(
+            relabel("Anh deploy cái backend API nha", "vi", &vi_en(), &cfg()),
+            None
+        );
+        // Too short to prove anything.
+        assert_eq!(relabel("OK thanks", "vi", &vi_en(), &cfg()), None);
+        // Agreeing text.
+        assert_eq!(
+            relabel("Chúng ta bắt đầu nhé", "vi", &vi_en(), &cfg()),
+            None
+        );
+        // The room has no English: never propose it.
+        let vi_ja = vec!["vi".to_string(), "ja".to_string()];
+        assert_eq!(
+            relabel("Morning is great today.", "vi", &vi_ja, &cfg()),
+            None
+        );
+        // Other languages are not touched.
+        assert_eq!(
+            relabel("Morning is great today.", "ja", &vi_en(), &cfg()),
+            None
         );
     }
 }

@@ -23,9 +23,10 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::config::LogprobFilter;
+use crate::lang::LangDetectConfig;
 use crate::protocol::{ErrorBody, ServerEvent, TokenLogprob};
 use crate::sentence::split_stream;
 
@@ -420,8 +421,20 @@ impl TurnMachine {
             let Some(buf) = self.items.get_mut(&front.item_id) else {
                 return;
             };
+            // Declared language (else the script guess), unless the text clearly says the
+            // other one of the meeting's vi/en pair.
+            let candidates = meeting_languages_of(&self.heard, &self.declared);
             let lang_for = |hint: &Option<String>, text: &str| {
-                real_hint(hint).map_or_else(|| guess_language(text).to_string(), str::to_owned)
+                let label =
+                    real_hint(hint).map_or_else(|| guess_language(text).to_string(), str::to_owned);
+                match crate::lang::relabel(text, &label, &candidates, &LangDetectConfig::default())
+                {
+                    Some(found) => {
+                        debug!(from = %label, to = found, "relabelled transcript language from its text");
+                        found.to_owned()
+                    }
+                    None => label,
+                }
             };
             if !buf.deltas.is_empty() {
                 let d = std::mem::take(&mut buf.deltas);
