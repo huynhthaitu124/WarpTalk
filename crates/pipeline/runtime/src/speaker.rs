@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use warptalk_ingress::{DropReason, EndReason, EndpointEvent, Endpointer, Vad};
 use warptalk_telemetry::{Outcome, record_stage_latency, record_stage_outcome};
 
@@ -121,6 +121,7 @@ impl SpeakerPipeline {
             last_arrival: Instant::now(),
             streamed: 0,
             stream_broken: false,
+            usage: SttUsage::new(),
         };
         if worker.cfg.eager_session_open {
             worker.slot = Slot::Opening(worker.open());
@@ -446,6 +447,35 @@ struct Worker {
     /// Samples of the turn in progress already fed live.
     streamed: usize,
     stream_broken: bool,
+    usage: SttUsage,
+}
+
+/// Input sample rate of the speaker pipeline (16 kHz mono).
+const INPUT_SAMPLE_RATE: f64 = 16_000.0;
+
+/// Audio this speaker sent to STT over its lifetime: STT is billed per audio minute, so
+/// `sent_s` against `alive_s` is what the speaker's transcription actually cost.
+struct SttUsage {
+    started: Instant,
+    /// Samples (16 kHz) appended to the STT session, live or at commit.
+    sent_samples: u64,
+    commits: u32,
+    discards: u32,
+}
+
+impl SttUsage {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            sent_samples: 0,
+            commits: 0,
+            discards: 0,
+        }
+    }
+
+    fn sent_s(&self) -> f64 {
+        self.sent_samples as f64 / INPUT_SAMPLE_RATE
+    }
 }
 
 impl Worker {
@@ -640,7 +670,10 @@ impl Worker {
             return;
         };
         match session.feed(samples).await {
-            Ok(()) => self.streamed += samples.len(),
+            Ok(()) => {
+                self.streamed += samples.len();
+                self.usage.sent_samples += samples.len() as u64;
+            }
             Err(e) => {
                 warn!(room = %self.spec.room, speaker = %self.spec.id, error = %e,
                     "stt feed failed; falling back to sending the closed utterance at commit");
@@ -702,7 +735,18 @@ impl Worker {
         let Slot::Ready(session) = &mut self.slot else {
             return;
         };
-        if let Err(e) = session.commit(req).await {
+        // Nothing streamed live: the session sends the closed utterance with the commit.
+        let at_commit = if streamed == 0 {
+            req.utterance.audio.len()
+        } else {
+            0
+        };
+        let result = session.commit(req).await;
+        if result.is_ok() {
+            self.usage.sent_samples += at_commit as u64;
+            self.usage.commits += 1;
+        }
+        if let Err(e) = result {
             warn!(room = %self.spec.room, speaker = %self.spec.id, error = %e, "stt commit failed");
             record_stage_outcome(STAGE_STT, Outcome::Error);
             self.tracker.abort_last_commit();
@@ -718,6 +762,9 @@ impl Worker {
             && session.discard().await.is_err()
         {
             self.slot = Slot::Empty;
+        }
+        if self.streamed > 0 {
+            self.usage.discards += 1;
         }
         self.tracker.discard_current();
         self.turn_start = None;
@@ -746,6 +793,18 @@ impl Worker {
         {
             warn!(room = %self.spec.room, speaker = %self.spec.id, "stt close timed out");
         }
+        let alive_s = self.usage.started.elapsed().as_secs_f64();
+        let sent_s = self.usage.sent_s();
+        info!(
+            room = %self.spec.room,
+            speaker = %self.spec.id,
+            stt_audio_s = format!("{sent_s:.1}"),
+            alive_s = format!("{alive_s:.1}"),
+            sent_pct = format!("{:.0}", if alive_s > 0.0 { 100.0 * sent_s / alive_s } else { 0.0 }),
+            commits = self.usage.commits,
+            discards = self.usage.discards,
+            "stt audio usage"
+        );
         drop(self.sink_tx);
         let mut relay = self.relay;
         if tokio::time::timeout(grace, &mut relay).await.is_err() {
