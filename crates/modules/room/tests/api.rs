@@ -1397,6 +1397,46 @@ async fn bridge_viewer_listener_gets_routes_in_live_room() {
 }
 
 #[tokio::test]
+async fn startup_replan_restores_routes_of_live_rooms() {
+    let Some(c) = ctx().await else { return };
+    let (ws, u) = members(&c, 1);
+    let code = meet_code();
+    let (_, v) = c
+        .call(Method::POST, CLAIM, u[0], Some(claim_body(ws, &code)))
+        .await;
+    let room = v["id"].as_str().unwrap().to_owned();
+    let (st, v) = c
+        .post(&format!("/translation-rooms/{room}/start"), u[0])
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let count = |pool: PgPool, room: String| async move {
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM translation_room.translation_room_audio_routes \
+             WHERE translation_room_id = $1::uuid AND is_current",
+        )
+        .bind(&room)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        n
+    };
+    let before = count(c.pool.clone(), room.clone()).await;
+    assert!(before > 0);
+    // Simulate routes stored by an older planning rule: none current.
+    sqlx::query(
+        "UPDATE translation_room.translation_room_audio_routes SET is_current = false \
+         WHERE translation_room_id = $1::uuid",
+    )
+    .bind(&room)
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let n = c.module.queries().replan_live_rooms().await.unwrap();
+    assert!(n >= 1);
+    assert_eq!(count(c.pool.clone(), room.clone()).await, before);
+}
+
+#[tokio::test]
 async fn bridge_responses_carry_server_computed_lease_expiry() {
     let Some((c, clock, _ws, u, room)) = clocked_bridge().await else {
         return;

@@ -195,6 +195,11 @@ impl RoomQueries {
             .map(|_| ())
     }
 
+    /// Re-plan and republish the routes of every live room; see `RoomService::replan_live_rooms`.
+    pub async fn replan_live_rooms(&self) -> AppResult<usize> {
+        self.service.replan_live_rooms().await
+    }
+
     /// End live bridge rooms whose capture went silent for `idle` (the meeting tab closed, the
     /// app quit, the call ended) so they stop showing "In Progress" and the summary runs.
     /// A room whose capturer never sent a heartbeat waits `unclaimed` instead: ending it after `idle`

@@ -129,8 +129,10 @@ pub struct PolishConfig {
 
 impl Default for PolishConfig {
     fn default() -> Self {
+        // Off: the downstream never asks for a same-language target (`targets_for` drops them),
+        // so the tidy-up path is unreachable and only costs a config knob.
         Self {
-            enabled: true,
+            enabled: false,
             timeout_ms: 1_500,
         }
     }
@@ -154,8 +156,14 @@ pub struct MtConfig {
     /// A segment below this opens the ASR-repair clause even without glossary/context.
     pub repair_confidence_floor: f32,
     /// A later segment of the same speaker waits at most this for the earlier one to publish,
-    /// then goes out anyway; nothing is dropped (spec 08 section 5: 10 s).
+    /// then goes out anyway; nothing is dropped. Live captions (proposal): 2.5 s, just past
+    /// the Realtime timeout, instead of upstream's 10 s, so one stalled line does not hold
+    /// every later one.
     pub publish_order_wait_ms: u64,
+    /// Whole budget of one segment's translation per language, fallback and retries included.
+    /// Past it the line is reported failed: the listener already has the source caption, and a
+    /// translation half a minute late is noise in a live meeting (proposal).
+    pub sentence_deadline_ms: u64,
     /// Segments translating concurrently (upstream `_MAX_IN_FLIGHT` 32): backpressure towards STT.
     pub max_in_flight: usize,
 }
@@ -172,7 +180,8 @@ impl Default for MtConfig {
             recent_context_segments: 3,
             context_min_confidence: -0.35,
             repair_confidence_floor: -0.5,
-            publish_order_wait_ms: 10_000,
+            publish_order_wait_ms: 2_500,
+            sentence_deadline_ms: 4_000,
             max_in_flight: 32,
         }
     }
@@ -181,6 +190,9 @@ impl Default for MtConfig {
 impl MtConfig {
     pub fn validate(&self) -> Result<(), MtError> {
         let bad = |m: &str| Err(MtError::InvalidConfig(m.into()));
+        if self.sentence_deadline_ms == 0 {
+            return bad("sentence_deadline_ms must be > 0");
+        }
         if self.max_in_flight == 0 {
             return bad("max_in_flight must be > 0");
         }
@@ -209,6 +221,10 @@ impl MtConfig {
     pub fn publish_order_wait(&self) -> Duration {
         Duration::from_millis(self.publish_order_wait_ms)
     }
+
+    pub fn sentence_deadline(&self) -> Duration {
+        Duration::from_millis(self.sentence_deadline_ms)
+    }
 }
 
 #[cfg(test)]
@@ -227,7 +243,8 @@ mod tests {
         assert_eq!(c.chat.model, "gpt-5.4-nano");
         assert!(c.chat.temperature.abs() < f32::EPSILON);
         assert_eq!(c.speculative.ttl_ms, 15_000);
-        assert_eq!(c.publish_order_wait_ms, 10_000);
+        assert_eq!(c.publish_order_wait_ms, 2_500);
+        assert_eq!(c.sentence_deadline_ms, 4_000);
     }
 
     #[test]

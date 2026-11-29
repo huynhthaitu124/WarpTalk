@@ -28,12 +28,13 @@
 //! (time a finished first sentence waited behind its predecessor); outcomes under stage `mt`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use warptalk_contracts::events::is_control_marker;
 use warptalk_pipeline_runtime::SttSegment;
 use warptalk_telemetry::{Outcome, record_stage_latency, record_stage_outcome};
@@ -86,6 +87,49 @@ struct Inner {
     rooms: Mutex<HashMap<String, RoomState>>,
     /// (room, speaker) -> (utterance_seq, an early segment of it was seen).
     utterances: Mutex<HashMap<(String, String), (u64, bool)>>,
+    spec_stats: SpecStats,
+}
+
+/// Speculative prefetch hit/miss counters; an info line every `LOG_EVERY` lookups shows whether
+/// the prefetch is worth its extra calls.
+#[derive(Default)]
+struct SpecStats {
+    hits: AtomicU64,
+    misses: AtomicU64,
+}
+
+impl SpecStats {
+    const LOG_EVERY: u64 = 50;
+
+    fn record(&self, hit: bool) {
+        let (h, m) = if hit {
+            (
+                self.hits.fetch_add(1, Ordering::Relaxed) + 1,
+                self.misses.load(Ordering::Relaxed),
+            )
+        } else {
+            (
+                self.hits.load(Ordering::Relaxed),
+                self.misses.fetch_add(1, Ordering::Relaxed) + 1,
+            )
+        };
+        let total = h + m;
+        if total % Self::LOG_EVERY == 0 {
+            info!(
+                hits = h,
+                misses = m,
+                hit_rate_pct = h * 100 / total,
+                "speculative translation stats"
+            );
+        }
+    }
+
+    fn snapshot(&self) -> (u64, u64) {
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+        )
+    }
 }
 
 struct SegmentJob {
@@ -112,6 +156,11 @@ impl StageHandle {
     /// Entries currently held by the speculative cache.
     pub fn speculative_entries(&self) -> usize {
         self.inner.spec.len()
+    }
+
+    /// Speculative lookups so far as `(hits, misses)`; counted only while speculation is enabled.
+    pub fn speculative_stats(&self) -> (u64, u64) {
+        self.inner.spec_stats.snapshot()
     }
 
     /// Drops ordering state of a finished room.
@@ -149,6 +198,7 @@ impl TranslationStage {
             order: OrderGate::new(),
             rooms: Mutex::new(HashMap::new()),
             utterances: Mutex::new(HashMap::new()),
+            spec_stats: SpecStats::default(),
         });
         let join = tokio::spawn(run(inner.clone(), initial.max_in_flight, input, hints));
         StageHandle { join, inner }
@@ -446,8 +496,14 @@ async fn first_sentence(
         // A hit consumes the entry; a still-running call is awaited rather than duplicated.
         if let Some(out) = fut.await {
             debug!("speculative translation hit");
+            if cfg.speculative.enabled {
+                inner.spec_stats.record(true);
+            }
             return Ok(out.into());
         }
+    }
+    if cfg.speculative.enabled {
+        inner.spec_stats.record(false);
     }
     let req = request_for(&cfg, &job, &lang, &terms, text);
     inner.deps.translator.translate(&req).await.map(Into::into)
@@ -470,11 +526,15 @@ async fn rest_sentences(
         let hit = inner
             .spec
             .take(&spec_key(&job.seg.room, &job.seg.speaker, &lang, s), ttl);
-        match hit {
-            Some(f) => match f.await {
-                Some(o) => results[i] = Some(Ok(o.into())),
-                None => misses.push(i),
-            },
+        let got = match hit {
+            Some(f) => f.await,
+            None => None,
+        };
+        if cfg.speculative.enabled {
+            inner.spec_stats.record(got.is_some());
+        }
+        match got {
+            Some(o) => results[i] = Some(Ok(o.into())),
             None => misses.push(i),
         }
     }
@@ -583,15 +643,22 @@ async fn run_lang(inner: Arc<Inner>, job: Arc<SegmentJob>, lang: String, mut tic
         ))
     });
 
-    let first = first_task
-        .await
-        .unwrap_or_else(|e| Err(MtError::Protocol(format!("task failed: {e}"))));
+    // One deadline for the whole segment in this language, from stage receipt: fallback and
+    // retries cannot push a line past it. A late task is aborted (its result is never wanted).
+    let deadline = tokio::time::Instant::from_std(job.received_at) + cfg.sentence_deadline();
+    let first = await_by(deadline, first_task).await;
     wait_turn(&inner, &job, &lang, &mut ticket, &cfg).await;
     if !publish_result(&inner, &job, &lang, 0, first).await {
         return;
     }
-    if let Some(rt) = rest_task {
-        let rest = rt.await.unwrap_or_default();
+    if let Some(mut rt) = rest_task {
+        let rest = match tokio::time::timeout_at(deadline, &mut rt).await {
+            Ok(r) => r.unwrap_or_default(),
+            Err(_) => {
+                rt.abort();
+                (1..n).map(|_| Err(MtError::Timeout("deadline"))).collect()
+            }
+        };
         for (i, r) in rest.into_iter().enumerate() {
             if !publish_result(&inner, &job, &lang, i + 1, r).await {
                 return;
@@ -599,6 +666,20 @@ async fn run_lang(inner: Arc<Inner>, job: Arc<SegmentJob>, lang: String, mut tic
         }
     }
     ticket.finish();
+}
+
+/// Awaits a translation task until `deadline`, aborting it past that.
+async fn await_by(
+    deadline: tokio::time::Instant,
+    mut task: tokio::task::JoinHandle<Result<SentenceResult, MtError>>,
+) -> Result<SentenceResult, MtError> {
+    match tokio::time::timeout_at(deadline, &mut task).await {
+        Ok(r) => r.unwrap_or_else(|e| Err(MtError::Protocol(format!("task failed: {e}")))),
+        Err(_) => {
+            task.abort();
+            Err(MtError::Timeout("deadline"))
+        }
+    }
 }
 
 async fn wait_turn(

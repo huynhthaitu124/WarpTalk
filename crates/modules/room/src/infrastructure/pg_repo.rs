@@ -697,6 +697,28 @@ async fn ensure_bridge_listener(
 
 #[async_trait]
 impl RoomRepo for PgRoomRepo {
+    async fn live_rooms(&self) -> AppResult<Vec<RoomId>> {
+        let rows: Vec<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM translation_room.translation_rooms \
+             WHERE status = 'IN_PROGRESS' AND deleted_at IS NULL LIMIT 1000",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(map_sqlx_error)?;
+        Ok(rows.into_iter().map(|(r,)| RoomId::from(r)).collect())
+    }
+    async fn replan_routes(&self, room: RoomId, now: DateTime<Utc>) -> AppResult<Option<Mutation>> {
+        let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
+        let rec = lock_room(&mut tx, room).await?;
+        if rec.status != RoomStatus::InProgress {
+            return Ok(None);
+        }
+        let m = self
+            .finish(&mut tx, room, None, vec![], Snap::Reconcile, now)
+            .await?;
+        tx.commit().await.map_err(map_sqlx_error)?;
+        Ok(Some(m))
+    }
     async fn idle_bridge_rooms(
         &self,
         idle_cutoff: DateTime<Utc>,

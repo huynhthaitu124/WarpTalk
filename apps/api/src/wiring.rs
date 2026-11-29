@@ -750,6 +750,11 @@ pub async fn build(
     {
         let room = room.queries();
         tokio::spawn(async move {
+            match room.replan_live_rooms().await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(rooms = n, "re-planned routes of live rooms"),
+                Err(e) => tracing::warn!(error = %e, "startup route re-plan failed"),
+            }
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                 match room

@@ -393,6 +393,16 @@ pub trait RoomRepo: Send + Sync {
         let _ = (idle_cutoff, unclaimed_cutoff);
         Ok(Vec::new())
     }
+    /// Ids of every live (`IN_PROGRESS`) room, any workspace; used only by the startup re-plan.
+    async fn live_rooms(&self) -> AppResult<Vec<RoomId>> {
+        Ok(Vec::new())
+    }
+    /// Reconcile a live room's routes with its roster and return the snapshot; `None` when the
+    /// room is no longer live. Lets routes planned by an older rule be fixed without a roster change.
+    async fn replan_routes(&self, room: RoomId, now: DateTime<Utc>) -> AppResult<Option<Mutation>> {
+        let _ = (room, now);
+        Ok(None)
+    }
     /// Pending invitation emails of a room, oldest first.
     async fn invitations(&self, room: RoomId) -> AppResult<Vec<String>>;
     /// Make the room's PENDING invitations exactly `emails` (`replace`) or add `emails` to them;

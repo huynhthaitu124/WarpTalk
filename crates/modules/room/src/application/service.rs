@@ -666,6 +666,24 @@ impl RoomService {
             .ok_or_else(|| AppError::internal("generate returned no snapshot"))
     }
 
+    /// Re-plan the routes of every live room and publish the snapshots (API startup): routes
+    /// stored under an older planning rule are only fixed when the roster changes otherwise.
+    /// Returns how many rooms were re-planned; one failing room does not stop the others.
+    pub async fn replan_live_rooms(&self) -> AppResult<usize> {
+        let mut n = 0;
+        for id in self.repo.live_rooms().await? {
+            match self.repo.replan_routes(id, self.clock.now()).await {
+                Ok(Some(m)) => {
+                    self.publish(&m, false).await?;
+                    n += 1;
+                }
+                Ok(None) => {}
+                Err(e) => tracing::warn!(room = %id, error = %e, "route re-plan failed"),
+            }
+        }
+        Ok(n)
+    }
+
     pub async fn routes(&self, id: RoomId, user: UserId) -> AppResult<AudioRoutesSnapshot> {
         self.access(id, user).await?;
         self.repo.routes_snapshot(id, self.clock.now()).await

@@ -193,6 +193,37 @@ async fn bounded_order_wait_then_goes_out_and_nothing_is_dropped() {
 }
 
 #[tokio::test]
+async fn sentence_deadline_gives_up_and_successors_flow() {
+    let cfg = MtConfig {
+        sentence_deadline_ms: 150,
+        ..MtConfig::default()
+    };
+    let mut r = rig_with(
+        &["vi"],
+        cfg,
+        Arc::new(NeverSkip),
+        Arc::new(NoContext),
+        Arc::new(InMemoryGlossary::new()),
+    );
+    r.fake.delay_for("Hung forever.", Duration::from_secs(5));
+    r.tx.send(segment("room", "alice", 0, "Hung forever.", "en"))
+        .await
+        .unwrap();
+    r.tx.send(segment("room", "alice", 1, "Fine.", "en"))
+        .await
+        .unwrap();
+    let t0 = Instant::now();
+    let got = recv(&mut r).await;
+    assert_eq!(got.seq, 1);
+    assert!(t0.elapsed() < Duration::from_millis(1_500), "no 5s hang");
+    let mut failed = false;
+    while let Ok(e) = r.events.try_recv() {
+        failed |= matches!(e, MtEvent::Failed { .. });
+    }
+    assert!(failed, "the late sentence is reported as failed");
+}
+
+#[tokio::test]
 async fn fans_out_per_target_language_concurrently() {
     let r = rig(&["vi", "ja-JP", "vi-VN", "en"]);
     r.fake.delay_for("Hello team.", Duration::from_millis(120));
@@ -280,6 +311,7 @@ async fn speculative_hit_avoids_second_call_and_is_not_published_early() {
         "one model call in total"
     );
     assert_eq!(r.handle.speculative_entries(), 0, "a hit is consumed");
+    assert_eq!(r.handle.speculative_stats(), (1, 0), "hit counted");
 }
 
 #[tokio::test]
@@ -316,6 +348,11 @@ async fn speculative_miss_translates_on_demand_and_ttl_expiry_is_a_miss() {
         r.fake.single_calls.load(Ordering::SeqCst),
         2,
         "expired entry was not used"
+    );
+    assert_eq!(
+        r.handle.speculative_stats(),
+        (0, 1),
+        "expiry counted as a miss"
     );
 }
 
