@@ -331,8 +331,12 @@ private final class CopilotPanel: NSPanel {
     override var canBecomeMain: Bool { false }
     // Glass and vibrancy draw their dimmed "inactive" look once the window resigns key/main (a
     // click anywhere else). The overlay floats over other apps, so it always reports itself active.
-    override var isKeyWindow: Bool { true }
-    override var isMainWindow: Bool { true }
+    // ...but never while another WarpTalk window really holds key/main: the panel stays alive
+    // (ordered out) after the overlay hides, and SwiftUI's Edit menu picks "the key window" by
+    // asking each window, so Paste/Copy went to this hidden panel instead of the main window's
+    // text field. The _hasActiveAppearance hooks below keep the glass lit either way.
+    override var isKeyWindow: Bool { NSApp.keyWindow.map { $0 === self } ?? isVisible }
+    override var isMainWindow: Bool { NSApp.mainWindow.map { $0 === self } ?? isVisible }
     // Faking key status above made AppKit offer ⌘V/⌘C/⌘A to this panel's web view even while the user
     // typed in the main window, so paste landed nowhere. Track the real key state and only take
     // key equivalents when the panel truly holds the keyboard.
