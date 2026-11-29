@@ -53,7 +53,7 @@ impl Default for PipelineSettings {
     fn default() -> Self {
         Self {
             flash_mode_default: true,
-            chunk_duration_ms: 4000,
+            chunk_duration_ms: 6000,
             vad_threshold: 0.35,
             vad_release_threshold: 0.20,
             vad_pre_speech_ms: 384,
