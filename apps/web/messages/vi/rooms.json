@@ -184,7 +184,13 @@
       "submit": "Tham gia",
       "titleWithProvider": "Cuộc họp {provider}",
       "titleDefault": "Phiên dịch",
-      "languagesLabel": "Ngôn ngữ trong cuộc họp"
+      "languagesLabel": "Ngôn ngữ trong cuộc họp",
+      "submitBot": "Gửi WarpBot",
+      "botToggle": "Gửi WarpBot vào cuộc gọi",
+      "botHint": "WarpBot tham gia như một người dự họp và ghi tên từng người nói. Chủ phòng duyệt cho bot vào trong Meet.",
+      "botSent": "WarpBot đang vào. Hãy duyệt cho bot trong Meet.",
+      "botFailed": "Không gửi được WarpBot.",
+      "botUnavailable": "Máy chủ này chưa bật WarpBot. Bỏ chọn để vào họp không cần bot."
     }
   },
   "startedBanner": {
@@ -453,5 +459,28 @@
       "title": "Loa của Meet đang là “CABLE Input”.",
       "body": "Bạn không nghe được cuộc gọi, và giọng phía bên kia bị dội ngược vào micro của bạn. Trong Meet, mở Cài đặt → Âm thanh và đặt Loa thành tai nghe của bạn."
     }
+  },
+  "warpbot": {
+    "status": {
+      "queued": "{name} đang chờ",
+      "joining": "{name} đang vào",
+      "waiting_admission": "{name} đang chờ được duyệt",
+      "in_call": "{name} đang trong cuộc gọi",
+      "leaving": "{name} đang rời",
+      "ended": "{name} đã rời cuộc gọi",
+      "failed": "{name} không thể ở lại"
+    },
+    "reason": {
+      "no_worker": "không có máy chủ bot",
+      "worker_lost": "máy chủ bot ngừng phản hồi",
+      "admission_denied": "chủ phòng từ chối",
+      "admission_timeout": "không ai duyệt",
+      "meet_rejected": "Meet từ chối",
+      "prejoin_failed": "không mở được cuộc họp",
+      "join_error": "không vào được",
+      "audio_socket_lost": "mất kết nối âm thanh"
+    },
+    "leave": "Mời ra khỏi cuộc gọi",
+    "leaveFailed": "Không mời WarpBot ra được."
   }
 }

@@ -362,3 +362,75 @@ export function usePriorContext(roomId: string | undefined) {
     },
   });
 }
+
+// ---- meeting bots (WarpBot joins the call itself)
+//   POST /copilot/bots {workspaceId, meetingUrl, sessionId?, title?, languages?{me,others}, botName?} -> Bot (201)
+//   GET  /copilot/sessions/{id}/bots -> { items: Bot[] }   (404 for rooms that are not copilot sessions)
+//   POST /copilot/bots/{id}/leave    -> Bot
+
+export type BotStatus = 'queued' | 'joining' | 'waiting_admission' | 'in_call' | 'leaving' | 'ended' | 'failed';
+export interface MeetingBot {
+  id: string; sessionId: string; status: BotStatus; statusDetail?: string; botName: string;
+  meetingUrl: string; leaveRequested: boolean; joinedAt?: string; endedAt?: string; createdAt?: string;
+}
+const BOT_STATUSES: BotStatus[] = ['queued', 'joining', 'waiting_admission', 'in_call', 'leaving', 'ended', 'failed'];
+export const botIsActive = (b?: Pick<MeetingBot, 'status'> | null) => !!b && b.status !== 'ended' && b.status !== 'failed';
+
+export function parseBot(v: unknown): MeetingBot | null {
+  const o = obj(v);
+  const id = str(o?.id);
+  const sessionId = str(o?.sessionId);
+  const status = str(o?.status) as BotStatus | undefined;
+  if (!o || !id || !sessionId || !status || !BOT_STATUSES.includes(status)) return null;
+  return {
+    id, sessionId, status,
+    statusDetail: str(o.statusDetail),
+    botName: str(o.botName) ?? 'WarpBot',
+    meetingUrl: str(o.meetingUrl) ?? '',
+    leaveRequested: o.leaveRequested === true,
+    joinedAt: str(o.joinedAt), endedAt: str(o.endedAt), createdAt: str(o.createdAt),
+  };
+}
+
+export interface InviteBotInput {
+  workspaceId: string; meetingUrl: string; sessionId?: string; title?: string;
+  languages?: { me: string; others: string }; botName?: string;
+}
+export function useInviteBot() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (b: InviteBotInput) => {
+      const bot = parseBot(await api('/copilot/bots', { method: 'POST', body: b, schema: z.unknown() }));
+      if (!bot) throw new Error('The server did not return the bot.');
+      return bot;
+    },
+    onSuccess: (bot, v) => {
+      void qc.invalidateQueries({ queryKey: ['copilot-sessions', v.workspaceId] });
+      void qc.invalidateQueries({ queryKey: ['session-bots', bot.sessionId] });
+    },
+  });
+}
+
+/** Bots of a session, newest first; polls while one is live. Empty for rooms that are not sessions. */
+export function useSessionBots(sessionId: string | undefined) {
+  return useQuery({
+    queryKey: ['session-bots', sessionId],
+    enabled: !!sessionId,
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.some(botIsActive) ? 4_000 : false),
+    queryFn: async (): Promise<MeetingBot[]> => {
+      try {
+        const json = await api(`/copilot/sessions/${sessionId}/bots`, { schema: z.unknown() });
+        return listOf(json).map(parseBot).filter((b): b is MeetingBot => !!b);
+      } catch (e) { if (gone(e) || (e instanceof ApiError && e.status === 403)) return []; throw e; }
+    },
+  });
+}
+
+export function useLeaveBot(sessionId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (botId: string) => api(`/copilot/bots/${botId}/leave`, { method: 'POST', schema: z.unknown() }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['session-bots', sessionId] }),
+  });
+}

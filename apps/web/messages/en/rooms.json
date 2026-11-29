@@ -184,7 +184,13 @@
       "submit": "Join",
       "titleWithProvider": "{provider} meeting",
       "titleDefault": "Translation session",
-      "languagesLabel": "Languages in this meeting"
+      "languagesLabel": "Languages in this meeting",
+      "submitBot": "Send WarpBot",
+      "botToggle": "Send WarpBot into the call",
+      "botHint": "WarpBot joins as a participant and names each speaker. The host admits it from Meet.",
+      "botSent": "WarpBot is on its way. Admit it in Meet.",
+      "botFailed": "Could not send WarpBot.",
+      "botUnavailable": "WarpBot is not enabled on this server. Untick it to join without the bot."
     }
   },
   "startedBanner": {
@@ -453,5 +459,28 @@
       "title": "Meet's speaker is set to “CABLE Input”.",
       "body": "You can't hear the call, and the other side's voice loops back into your microphone. In Meet, open Settings → Audio and set Speakers to your headphones."
     }
+  },
+  "warpbot": {
+    "status": {
+      "queued": "{name} is queued",
+      "joining": "{name} is joining",
+      "waiting_admission": "{name} is waiting to be admitted",
+      "in_call": "{name} is in the call",
+      "leaving": "{name} is leaving",
+      "ended": "{name} left the call",
+      "failed": "{name} could not stay"
+    },
+    "reason": {
+      "no_worker": "no bot server available",
+      "worker_lost": "bot server stopped responding",
+      "admission_denied": "the host declined",
+      "admission_timeout": "nobody admitted it",
+      "meet_rejected": "Meet refused the join",
+      "prejoin_failed": "could not open the meeting",
+      "join_error": "could not join",
+      "audio_socket_lost": "audio connection lost"
+    },
+    "leave": "Remove from call",
+    "leaveFailed": "Could not remove WarpBot."
   }
 }

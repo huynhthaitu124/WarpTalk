@@ -17,6 +17,8 @@ import { roomDetailPath } from "@/lib/workspace/workspace-routes";
 import { useUIStore } from "@/stores/ui-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { externalMeetingHref } from "@v2/lib/bridge";
+import { ApiError } from "@v2/lib/api";
+import { useInviteBot } from "@v2/lib/copilot";
 import { getNative } from "@v2/lib/native";
 
 // "auto": the pipeline detects what each speaker says (no fixed hint). The languages the user
@@ -62,6 +64,7 @@ export function AddWarpBotDialog() {
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const workspaceSlug = useWorkspaceStore((s) => s.activeWorkspaceSlug);
   const claim = useClaimExternalMeetingRoom();
+  const inviteBot = useInviteBot();
 
   const settings = useUserSettings();
   const offered = useMemo(() => languagesInScope("meeting").map((l) => l.code), []);
@@ -70,6 +73,10 @@ export function AddWarpBotDialog() {
   const [error, setError] = useState<string | null>(null);
   // null = untouched: follow the remembered choice, else the user's own language plus English.
   const [picked, setPicked] = useState<string[] | null>(null);
+  // Send WarpBot into the call (Google Meet only): it joins as a participant, so every speaker
+  // is captured and named without the user's mic or the macOS app. null = default: on in a
+  // browser, off in the macOS app (its pill already hears the call locally).
+  const [sendBot, setSendBot] = useState<boolean | null>(null);
   const open = createOpen && !editRoomId;
   // The macOS app knows every OS language and the region (the web view only sees one language).
   const [nativeSignals, setNativeSignals] = useState<LanguageSignals | null>(null);
@@ -110,8 +117,18 @@ export function AddWarpBotDialog() {
       setLink("");
       setError(null);
       setPicked(null);
+      setSendBot(null);
     }
   }
+
+  const parsedLink = link.trim() ? parseExternalMeetingLink(link) : null;
+  const botMeetUrl =
+    parsedLink?.ok && parsedLink.provider === "google_meet"
+      ? (parsedLink.url ?? `https://meet.google.com/${parsedLink.code}`)
+      : null;
+  const botEligible = !!botMeetUrl;
+  const botOn = botEligible && (sendBot ?? !getNative());
+  const pending = claim.isPending || inviteBot.isPending;
 
   async function submit() {
     setError(null);
@@ -133,6 +150,27 @@ export function AddWarpBotDialog() {
         : t("quick.titleDefault")
     } · ${when}`;
     rememberLanguages(languages);
+    if (botOn && botMeetUrl) {
+      try {
+        const bot = await inviteBot.mutateAsync({
+          workspaceId,
+          meetingUrl: botMeetUrl,
+          title,
+          // The bot hears everyone as "others"; their language is detected per line.
+          languages: { me: listenLanguage, others: SOURCE_LANGUAGE },
+        });
+        toast.success(t("quick.botSent"));
+        if (workspaceSlug) router.push(roomDetailPath(workspaceSlug, bot.sessionId));
+        close(false);
+      } catch (err) {
+        // 404: an API without the bot routes; 503: bots not enabled (no worker token).
+        const unavailable =
+          err instanceof ApiError &&
+          (err.status === 404 || err.code === "MEETING_BOTS_NOT_CONFIGURED");
+        setError(unavailable ? t("quick.botUnavailable") : getErrorMessage(err, t("quick.botFailed")));
+      }
+      return;
+    }
     try {
       const res = await claim.mutateAsync({
         workspaceId,
@@ -200,12 +238,26 @@ export function AddWarpBotDialog() {
             />
             <button
               type="submit"
-              disabled={claim.isPending}
+              disabled={pending}
               className="h-9 shrink-0 rounded-lg px-3 text-[13px] text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink disabled:opacity-50"
             >
-              {t("quick.submit")}
+              {t(botOn ? "quick.submitBot" : "quick.submit")}
             </button>
           </div>
+          {botEligible ? (
+            <label className="mt-3 flex cursor-pointer items-start gap-2 text-[13px] text-ink">
+              <input
+                type="checkbox"
+                checked={botOn}
+                onChange={(e) => setSendBot(e.target.checked)}
+                className="mt-0.5 accent-current"
+              />
+              <span>
+                {t("quick.botToggle")}
+                <span className="block text-[12px] text-ink-muted">{t("quick.botHint")}</span>
+              </span>
+            </label>
+          ) : null}
           {error ? (
             <p role="alert" className="mt-2 text-[12px] text-red-500">
               {error}

@@ -97,6 +97,7 @@ import {
   useArtifactDownload,
 } from "@/components/rooms/meeting-record-panels";
 import { MeetingFeedbackMenu } from "@/components/rooms/feedback-menu";
+import { WarpBotStatus } from "@/components/rooms/warpbot-status";
 import { TranscriptReadingLayout } from "@/components/rooms/meeting-reading-rail";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { MeetingTranscriptArtifact } from "@/components/rooms/meeting-transcript-panel";
@@ -1220,6 +1221,7 @@ export default function RoomInformationPage() {
                       panel, and by WT-197's own logic a room's actions belong next to the
                       control that acts on the room. The primary button is untouched. */}
                   <div className="flex items-center gap-2">
+                    <WarpBotStatus roomId={room.id} />
                     {entryIntent.isActionable ? (
                       <RoomEntryButton
                         intent={entryIntent}

@@ -184,7 +184,13 @@
       "submit": "参加",
       "titleWithProvider": "{provider} の会議",
       "titleDefault": "翻訳セッション",
-      "languagesLabel": "この会議の言語"
+      "languagesLabel": "この会議の言語",
+      "submitBot": "WarpBot を送る",
+      "botToggle": "WarpBot を通話に参加させる",
+      "botHint": "WarpBot が参加者として入り、話者ごとに名前を付けます。ホストが Meet で承認します。",
+      "botSent": "WarpBot が参加中です。Meet で承認してください。",
+      "botFailed": "WarpBot を送れませんでした。",
+      "botUnavailable": "このサーバーでは WarpBot が有効ではありません。チェックを外すとボットなしで参加できます。"
     }
   },
   "startedBanner": {
@@ -453,5 +459,28 @@
       "title": "Meet のスピーカーが「CABLE Input」になっています。",
       "body": "通話が聞こえず、相手の声があなたのマイクに戻ってしまいます。Meet の 設定 → 音声 で、スピーカーをヘッドホンにしてください。"
     }
+  },
+  "warpbot": {
+    "status": {
+      "queued": "{name} は待機中",
+      "joining": "{name} が参加中",
+      "waiting_admission": "{name} は承認待ち",
+      "in_call": "{name} は通話中",
+      "leaving": "{name} が退出中",
+      "ended": "{name} は退出しました",
+      "failed": "{name} は参加を続けられませんでした"
+    },
+    "reason": {
+      "no_worker": "ボットサーバーがありません",
+      "worker_lost": "ボットサーバーが応答しません",
+      "admission_denied": "ホストが拒否しました",
+      "admission_timeout": "承認されませんでした",
+      "meet_rejected": "Meet が参加を拒否しました",
+      "prejoin_failed": "会議を開けませんでした",
+      "join_error": "参加できませんでした",
+      "audio_socket_lost": "音声接続が切れました"
+    },
+    "leave": "通話から外す",
+    "leaveFailed": "WarpBot を外せませんでした。"
   }
 }
