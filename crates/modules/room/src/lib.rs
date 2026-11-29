@@ -161,6 +161,19 @@ impl RoomQueries {
         Ok(self.repo.get(room).await?.map(|r| r.workspace_id))
     }
 
+    /// Workspace, title and description of a room (what the pipeline needs as meeting context);
+    /// `None` when it does not exist.
+    pub async fn room_brief(
+        &self,
+        room: RoomId,
+    ) -> AppResult<Option<(WorkspaceId, String, Option<String>)>> {
+        Ok(self
+            .repo
+            .get(room)
+            .await?
+            .map(|r| (r.workspace_id, r.title, r.description)))
+    }
+
     /// Summary of a room for other modules; `None` when it does not exist.
     pub async fn room_summary(&self, room: RoomId) -> AppResult<Option<RoomSummary>> {
         Ok(self.repo.get(room).await?.map(|r| RoomSummary {

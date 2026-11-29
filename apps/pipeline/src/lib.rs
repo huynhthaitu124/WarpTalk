@@ -42,6 +42,7 @@ pub mod glossary;
 pub mod host;
 #[cfg(feature = "livekit-rtc")]
 pub mod livekit_transport;
+pub mod meeting_context;
 pub mod prewarm;
 pub mod results;
 pub mod room_config;

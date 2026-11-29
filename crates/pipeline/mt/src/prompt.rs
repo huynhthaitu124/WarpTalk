@@ -73,8 +73,9 @@ fn context_block(context: &[String]) -> String {
         return String::new();
     }
     let mut s = String::from(
-        "\n\nEarlier accepted utterances from this same meeting are provided only to resolve \
-         pronouns, terminology, and topic. Never translate, repeat, or invent content from them:",
+        "\n\nEarlier accepted utterances from this same meeting (and its topic, when known) are \
+         provided only to resolve pronouns, terminology, and topic. Never translate, repeat, or \
+         invent content from them:",
     );
     for l in context {
         s.push_str("\n- ");

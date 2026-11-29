@@ -30,6 +30,7 @@ use warptalk_pipeline::downstream::{DownstreamStage, Providers, SttOnlyStage, Tr
 use warptalk_pipeline::fakes::{FakeMt, FakeMtConfig, FakeTts, FakeTtsConfig};
 use warptalk_pipeline::glossary::{RedisGlossaryProvider, RedisKv, spawn_invalidation_listener};
 use warptalk_pipeline::host::{HostConfig, HostDeps, PipelineHost};
+use warptalk_pipeline::meeting_context::RedisContextProvider;
 use warptalk_pipeline::results::RedisResultSink;
 use warptalk_pipeline::room_config::{RoomConfigSource, SettingsRoomConfig};
 use warptalk_pipeline::simulated::{SimParticipant, SimulatedTransport};
@@ -340,7 +341,7 @@ async fn build_providers(
         return Ok(Some(Providers {
             translator,
             glossary: glossary.clone(),
-            context: Arc::new(NoContext),
+            context: Arc::new(RedisContextProvider::new(Arc::new(RedisKv(redis.clone())))),
             synthesizer: tts.synthesizer,
             catalog: tts.catalog,
             cloner: tts.cloner,

@@ -350,8 +350,9 @@ impl SessionRooms for CopilotRooms {
 const ROOM_WORKSPACE_TTL_SECS: u64 = 172_800;
 
 /// Decorator over the room event publisher: before a room's routes or start command go out, it
-/// writes `translationRoom:{id}:workspace` so the pipeline (no database) can resolve the room's
-/// workspace glossary. Best effort: a failure is logged and the event still goes out.
+/// writes `translationRoom:{id}:workspace` and `translationRoom:{id}:context` (title and
+/// description) so the pipeline (no database) can resolve the room's workspace glossary and
+/// give MT the meeting topic. Best effort: a failure is logged and the event still goes out.
 pub struct RoomWorkspaceKeyPublisher {
     inner: Arc<dyn RoomEventPublisher>,
     conn: ConnectionManager,
@@ -372,15 +373,24 @@ impl RoomWorkspaceKeyPublisher {
             return;
         };
         let res = async {
-            let Some(ws) = rooms.room_workspace(room).await? else {
+            let Some((ws, title, description)) = rooms.room_brief(room).await? else {
                 return Ok(());
             };
+            let context = serde_json::json!({ "title": title, "description": description });
             let mut conn = self.conn.clone();
-            redis::cmd("SET")
+            redis::pipe()
+                .cmd("SET")
                 .arg(format!("translationRoom:{room}:workspace"))
                 .arg(ws.to_string())
                 .arg("EX")
                 .arg(ROOM_WORKSPACE_TTL_SECS)
+                .ignore()
+                .cmd("SET")
+                .arg(format!("translationRoom:{room}:context"))
+                .arg(context.to_string())
+                .arg("EX")
+                .arg(ROOM_WORKSPACE_TTL_SECS)
+                .ignore()
                 .query_async::<()>(&mut conn)
                 .await
                 .map_err(|e| AppError::unavailable(e.to_string()))

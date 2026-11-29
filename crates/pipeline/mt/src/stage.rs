@@ -259,13 +259,16 @@ async fn context_for(inner: &Inner, room: &str, cfg: &MtConfig) -> Vec<String> {
         Some(c) => c,
         None => {
             let fetched = Arc::new(inner.deps.context.meeting_context(room).await);
-            inner
-                .rooms
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .entry(room.to_string())
-                .or_default()
-                .static_ctx = Some(fetched.clone());
+            // Nothing known yet (the api may not have written it): ask again next time.
+            if !fetched.is_empty() {
+                inner
+                    .rooms
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .entry(room.to_string())
+                    .or_default()
+                    .static_ctx = Some(fetched.clone());
+            }
             fetched
         }
     };
