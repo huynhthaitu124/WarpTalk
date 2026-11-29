@@ -299,9 +299,9 @@ async fn settings_read_write() {
     let (st, v) = c.call(Method::GET, &uri, member, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["maxParticipantsLimit"], 50);
-    // AI policy defaults: retrieval and external LLM off, suggestions on.
+    // AI policy defaults: retrieval off, external LLM and suggestions on.
     assert_eq!(v["aiRetrievalAllowed"], false);
-    assert_eq!(v["externalLlmAllowed"], false);
+    assert_eq!(v["externalLlmAllowed"], true);
     assert_eq!(v["aiSuggestEnabled"], true);
 
     let body = json!({"maxParticipantsLimit": 10, "allowGuestAccess": true,

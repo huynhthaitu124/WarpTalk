@@ -20,7 +20,8 @@ impl ExternalLlmPolicy for StaticExternalPolicy {
     }
 }
 
-/// Reads `workspace.workspaces.settings ->> 'externalLlmAllowed'` (jsonb boolean).
+/// Reads `workspace.workspaces.settings ->> 'externalLlmAllowed'` (jsonb boolean). Absent means
+/// allowed; only a literal `false` opts the workspace out.
 /// TEMPORARY cross-schema read, like the worker's other policy adapters.
 pub struct PgExternalLlmPolicy {
     pool: PgPool,
@@ -36,7 +37,7 @@ impl PgExternalLlmPolicy {
 impl ExternalLlmPolicy for PgExternalLlmPolicy {
     async fn external_llm_allowed(&self, workspace: WorkspaceId) -> bool {
         sqlx::query_scalar::<_, bool>(
-            "SELECT COALESCE(settings -> 'externalLlmAllowed' = 'true'::jsonb, false) \
+            "SELECT COALESCE(settings -> 'externalLlmAllowed' = 'true'::jsonb, true) \
              FROM workspace.workspaces WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(workspace.as_uuid())

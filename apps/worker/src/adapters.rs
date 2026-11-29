@@ -45,7 +45,7 @@ impl RoomDirectory for PgRoomDirectory {
 }
 
 /// Reads `workspace.workspaces.settings` keys `aiRetrievalAllowed` / `externalLlmAllowed`
-/// (jsonb booleans; both default to false when absent or the workspace is gone).
+/// (jsonb booleans). Absent: retrieval off, external LLM on; a missing workspace denies both.
 pub struct PgWorkspaceAiPolicy {
     pool: PgPool,
 }
@@ -55,13 +55,14 @@ impl PgWorkspaceAiPolicy {
         Self { pool }
     }
 
-    async fn flag(&self, ws: WorkspaceId, key: &str) -> AppResult<bool> {
+    async fn flag(&self, ws: WorkspaceId, key: &str, default: bool) -> AppResult<bool> {
         let v: Option<bool> = sqlx::query_scalar(
-            "SELECT COALESCE(settings -> $2 = 'true'::jsonb, false) \
+            "SELECT COALESCE(settings -> $2 = 'true'::jsonb, $3) \
              FROM workspace.workspaces WHERE id = $1 AND deleted_at IS NULL",
         )
         .bind(ws.as_uuid())
         .bind(key)
+        .bind(default)
         .fetch_optional(&self.pool)
         .await
         .map_err(map_sqlx_error)?;
@@ -72,11 +73,11 @@ impl PgWorkspaceAiPolicy {
 #[async_trait]
 impl WorkspaceAiPolicy for PgWorkspaceAiPolicy {
     async fn ai_retrieval_allowed(&self, ws: WorkspaceId) -> AppResult<bool> {
-        self.flag(ws, "aiRetrievalAllowed").await
+        self.flag(ws, "aiRetrievalAllowed", false).await
     }
 
     async fn external_llm_allowed(&self, ws: WorkspaceId) -> AppResult<bool> {
-        self.flag(ws, "externalLlmAllowed").await
+        self.flag(ws, "externalLlmAllowed", true).await
     }
 }
 

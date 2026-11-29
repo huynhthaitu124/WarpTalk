@@ -117,7 +117,7 @@ impl AiPolicy {
         let flag = |k: &str, default: bool| v.get(k).and_then(|b| b.as_bool()).unwrap_or(default);
         Self {
             ai_retrieval_allowed: flag("aiRetrievalAllowed", false),
-            external_llm_allowed: flag("externalLlmAllowed", false),
+            external_llm_allowed: flag("externalLlmAllowed", true),
             ai_suggest_enabled: flag("aiSuggestEnabled", true),
         }
     }
