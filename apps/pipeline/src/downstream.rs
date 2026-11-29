@@ -452,8 +452,26 @@ struct RoutesTargets {
 #[async_trait]
 impl TargetLanguages for RoutesTargets {
     async fn targets(&self, _room: &str, speaker: &str, source_lang: &str) -> Vec<String> {
-        targets_for(&self.routes.borrow(), speaker, source_lang)
+        mt_targets_for(&self.routes.borrow(), speaker, source_lang)
     }
+}
+
+/// MT target languages of a segment: the speaker's route targets plus every language anyone in
+/// the room reads. Every reader sees every line (the host's own lines included), so a speaker
+/// whose only listener is `auto` (the meeting bridge) still gets the host's reading language;
+/// without it those lines sat at "Translating to English..." forever.
+fn mt_targets_for(view: &RoutesView, speaker: &str, source_lang: &str) -> Vec<String> {
+    let mut out = targets_for(view, speaker, source_lang);
+    for l in &view.targets {
+        if l.as_str() != "auto"
+            && !l.is_empty()
+            && !is_same_language(source_lang, l)
+            && !out.contains(l)
+        {
+            out.push(l.clone());
+        }
+    }
+    out
 }
 
 #[derive(Default)]
@@ -1201,5 +1219,46 @@ mod user_keyed_tests {
             *rec.0.lock().unwrap(),
             vec![uid.to_string(), other.to_string()]
         );
+    }
+}
+
+#[cfg(test)]
+mod mt_targets_tests {
+    use super::*;
+    use crate::routes::SpeakerRoutes;
+
+    /// Host declared `en`, only listener is the bridge (`auto`), bridge -> host reads `en`.
+    fn host_and_bridge() -> RoutesView {
+        let mut v = RoutesView::default();
+        v.speakers.insert(
+            "host".into(),
+            SpeakerRoutes {
+                source_language: "en".into(),
+                target_languages: ["auto".to_owned()].into(),
+            },
+        );
+        v.speakers.insert(
+            "bridge".into(),
+            SpeakerRoutes {
+                source_language: "auto".into(),
+                target_languages: ["en".to_owned()].into(),
+            },
+        );
+        v.targets = ["auto".to_owned(), "en".to_owned()].into();
+        v
+    }
+
+    #[test]
+    fn host_vietnamese_line_is_translated_into_the_rooms_reading_language() {
+        let v = host_and_bridge();
+        assert!(targets_for(&v, "host", "vi").is_empty());
+        assert_eq!(mt_targets_for(&v, "host", "vi"), vec!["en".to_owned()]);
+    }
+
+    #[test]
+    fn same_language_and_auto_are_never_targets() {
+        let v = host_and_bridge();
+        assert!(mt_targets_for(&v, "host", "en").is_empty());
+        assert_eq!(mt_targets_for(&v, "bridge", "vi"), vec!["en".to_owned()]);
     }
 }
