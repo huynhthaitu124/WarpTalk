@@ -913,6 +913,17 @@ async fn idle_sweep_spares_never_captured_rooms() {
             .unwrap()
         }
     };
+    // The sweep only ends live rooms (the pill starts every room it claims).
+    let start = |room: String, user: UserId| {
+        let c = &c;
+        async move {
+            let (st, v) = c
+                .post(&format!("/translation-rooms/{room}/start"), user)
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+    };
+    start(never.clone(), u[0]).await;
     // a second room in the same ctx that did heartbeat once
     let (ws2, u2) = members(&c, 1);
     let (st, v) = c
@@ -925,6 +936,7 @@ async fn idle_sweep_spares_never_captured_rooms() {
         .await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
     let captured = v["id"].as_str().unwrap().to_owned();
+    start(captured.clone(), u2[0]).await;
     advance(&clock, 30);
     let (st, v) = c
         .call(
@@ -952,7 +964,6 @@ async fn idle_sweep_spares_never_captured_rooms() {
         .await
         .unwrap();
     assert_eq!(status(never).await, "ENDED");
-    let _ = u;
 }
 
 #[tokio::test]
@@ -1316,7 +1327,10 @@ async fn bridge_claim_joins_viewer_as_connected_listener() {
         (host["role"].as_str(), host["status"].as_str()),
         (Some("HOST"), Some("CONNECTED"))
     );
-    assert_eq!(host["speakLanguage"], "vi");
+    // A claim without a caption language listens in the first target (not the source), and the
+    // host speaks what it reads so its mic has a route.
+    assert_eq!(host["listenLanguage"], "en");
+    assert_eq!(host["speakLanguage"], "en");
 
     // A viewer who left reconnects on the next claim.
     let (st, _) = c
