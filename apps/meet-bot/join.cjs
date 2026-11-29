@@ -21,7 +21,9 @@ const PORT = Number(process.env.CDP_PORT || 9333);
 const HIDE = process.env.HIDE || 'window';
 const XVFB = HIDE === 'xvfb';
 const ADMIT_TIMEOUT = Number(process.env.ADMIT_TIMEOUT_S || 600) * 1000;
-const profile = path.join(os.tmpdir(), 'warptalk-meetbot-profile');
+const profile = process.env.PROFILE_DIR || path.join(os.tmpdir(), 'warptalk-meetbot-profile');
+// Under worker.cjs (fork with IPC) every state change goes to the worker, which reports it to the API.
+const report = (status, detail) => { try { process.send?.({ status, detail }); } catch { /* worker gone */ } };
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), '[join]', ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 if (!MEET_URL) { console.error('MEET_URL is required'); process.exit(2); }
@@ -68,6 +70,10 @@ async function rawCdp() {
   const killChrome = () => { try { process.kill(-chrome.pid, 'SIGTERM'); } catch { /* already gone */ } };
   process.on('exit', killChrome);
   for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => setTimeout(() => process.exit(0), 400));
+  // Asked to leave before admission: just close Chrome (the join request disappears with it).
+  let admittedFlag = false;
+  process.on('message', (m) => { if (m?.type === 'leave' && !admittedFlag) { report('ended', 'left_before_admission'); setTimeout(() => process.exit(0), 200); } });
+  report('joining');
   // Meet swaps the page target while it boots; a session opened too early never sees the real DOM,
   // so reattach whenever the page target id changes.
   let cdp = await rawCdp();
@@ -149,7 +155,7 @@ async function rawCdp() {
     }
     if (name) {
       const join = (await find(btn('Ask to join'))) || (await find(btn('Join now')));
-      if (join) { await click(join); asked = true; log('asked to join as', BOT_NAME); }
+      if (join) { await click(join); asked = true; log('asked to join as', BOT_NAME); report('waiting_admission'); }
       continue;
     }
     const guest = await find(btn('Continue as guest'));
@@ -168,6 +174,14 @@ async function rawCdp() {
     if (Date.now() - t0 > ADMIT_TIMEOUT) { await shot('timeout'); throw new Error('host did not admit the bot in time'); }
   }
   log('admitted');
+  admittedFlag = true;
+  report('in_call');
   cdp.close();
   if (process.env.NO_BOT !== '1') require('./bot.cjs');
-})().catch((e) => { console.error('[join]', e.message); process.exit(1); });
+})().catch((e) => {
+  console.error('[join]', e.message);
+  const code = /rejected/.test(e.message) ? 'meet_rejected' : /refused/.test(e.message) ? 'admission_denied'
+    : /in time/.test(e.message) ? 'admission_timeout' : /Ask to join/.test(e.message) ? 'prejoin_failed' : 'join_error';
+  report('failed', `${code}: ${e.message}`);
+  setTimeout(() => process.exit(1), 200);
+});

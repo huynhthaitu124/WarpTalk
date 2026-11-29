@@ -349,7 +349,12 @@ impl BotService {
     }
 
     /// A one-time audio socket ticket for the bot's session, issued as the inviting user.
-    pub async fn audio_ticket(&self, id: Uuid, worker: &str) -> AppResult<(RoomId, AudioTicket)> {
+    /// Returns the session, its start time (commit offsets are relative to it) and the ticket.
+    pub async fn audio_ticket(
+        &self,
+        id: Uuid,
+        worker: &str,
+    ) -> AppResult<(RoomId, DateTime<Utc>, AudioTicket)> {
         let bot = self.repo.get(id).await?.ok_or_else(bot_not_found)?;
         if bot.worker_id.as_deref() != Some(worker.trim()) {
             return Err(AppError::conflict(
@@ -363,11 +368,12 @@ impl BotService {
                 "audio tickets are issued only while the bot is in the call",
             ));
         }
+        let session = self.copilot.get(bot.room_id, bot.requested_by).await?;
         let t = self
             .copilot
             .issue_audio_ticket(bot.room_id, bot.requested_by)
             .await?;
-        Ok((bot.room_id, t))
+        Ok((bot.room_id, session.started_at, t))
     }
 
     // ------------------------------------------------------------ housekeeping

@@ -45,6 +45,7 @@ prepare_env() {
   [ -n "$(env_get API_PORT)" ] || env_set API_PORT 8090
   [ -n "$(env_get JWT_SECRET)" ] || { env_set JWT_SECRET "$(openssl rand -base64 48 | tr -d '\n=+/')"; say "da sinh JWT_SECRET"; }
   [ -n "$(env_get AI_KEYS_KEK)" ] || { env_set AI_KEYS_KEK "$(openssl rand -base64 32)"; say "da sinh AI_KEYS_KEK"; }
+  [ -n "$(env_get MEET_BOT_SERVICE_TOKEN)" ] || { env_set MEET_BOT_SERVICE_TOKEN "$(openssl rand -hex 24)"; say "da sinh MEET_BOT_SERVICE_TOKEN"; }
   if [ -z "$(env_get OPENAI_API_KEY)" ]; then
     warn "OPENAI_API_KEY trong $ENV_FILE dang trong: WarpBot/pill se KHONG co transcript va goi y."
     warn "Dien key vao $ENV_FILE roi chay lai: scripts/stack.sh up"

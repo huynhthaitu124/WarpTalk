@@ -179,6 +179,21 @@ services:
       redis: { condition: service_healthy }
       migrator: { condition: service_completed_successfully }
 
+  # WarpBot meeting bot worker (opt-in: --profile meetbot). Needs MEET_BOT_SERVICE_TOKEN (24+ chars)
+  # in .env, the same value the api reads. Each bot runs Chromium on its own Xvfb display.
+  meet-bot:
+    profiles: ["meetbot"]
+    image: warptalk-meet-bot:dev
+    build: { context: ../../apps/meet-bot }
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      API_URL: http://api:8080
+      MAX_BOTS: "2"
+    shm_size: 1gb
+    depends_on:
+      api: { condition: service_started }
+
 volumes:
   objects:
   pgdata:

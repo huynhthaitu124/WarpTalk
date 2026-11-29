@@ -18,15 +18,39 @@ const BOT_NAME = process.env.BOT_NAME || 'WarpTalk Bot';
 const VAD_DB = Number(process.env.VAD_DB || -48);
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 
-async function api(method, p, token, body) {
+// Worker mode (worker.cjs): BOT_ID + BOT_SERVICE_TOKEN + WORKER_ID, the ticket comes from the internal
+// bot endpoint. Dev mode: BOT_EMAIL/BOT_PASSWORD log in as a user and create a session.
+const BOT_ID = process.env.BOT_ID;
+const SERVICE_TOKEN = process.env.BOT_SERVICE_TOKEN;
+const WORKER_ID = process.env.WORKER_ID;
+// Leave when nobody else has been in the call for this long (after someone was there / after joining).
+const ALONE_S = Number(process.env.ALONE_TIMEOUT_S || 120);
+const EMPTY_START_S = Number(process.env.EMPTY_START_TIMEOUT_S || 600);
+const report = (status, detail) => { try { process.send?.({ status, detail }); } catch { /* no worker */ } };
+let leaving = false;
+
+async function api(method, p, token, body, extraHeaders = {}) {
   const r = await fetch(API + p, {
     method,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...extraHeaders },
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await r.text();
-  if (!r.ok) throw new Error(`${method} ${p} -> ${r.status} ${text.slice(0, 200)}`);
+  if (!r.ok) { const e = new Error(`${method} ${p} -> ${r.status} ${text.slice(0, 200)}`); e.status = r.status; throw e; }
   return text ? JSON.parse(text) : null;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Single-use ticket from the worker endpoint; the worker may still be reporting in_call, so retry 409.
+async function workerTicket() {
+  for (let i = 0; ; i++) {
+    try {
+      return await api('POST', `/copilot/internal/bots/${BOT_ID}/audio-ticket`, null, { workerId: WORKER_ID }, { 'x-bot-token': SERVICE_TOKEN });
+    } catch (e) {
+      if (e.status === 409 && i < 15) { await sleep(1000); continue; }
+      throw e;
+    }
+  }
 }
 
 // In-page capture. Every track gets a ScriptProcessor at 16 kHz (the AudioContext resamples);
@@ -96,57 +120,134 @@ const SPEAKER = (botName) => {
   return { speaker, names: [...names], captions: true };
 };
 
+// Call state from the DOM: in the call, the "you left / removed / meeting ended" screens.
+const CALL_STATE = () => {
+  const t = document.body?.innerText || '';
+  if (/You've been removed from the meeting|Someone has removed you/i.test(t)) return 'removed';
+  if (/The call has ended|This call has ended|meeting has ended|You left the meeting|You've left the meeting/i.test(t)) return 'ended';
+  if (document.querySelector('button[aria-label="Leave call"]')) return 'in_call';
+  return 'unknown';
+};
+
 (async () => {
   const cdp = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
   const page = cdp.contexts()[0].pages().find((p) => p.url().includes('meet.google.com'));
   if (!page) throw new Error('no meet.google.com tab in the Chrome on port ' + CDP_PORT);
   const meetUrl = process.env.MEET_URL || page.url().replace(/\?.*$/, '');
+  const langMe = process.env.LANG_ME || 'vi';
+  const langOthers = process.env.LANG_OTHERS || 'en';
 
-  // Session + single-use audio ticket.
-  const login = await api('POST', '/auth/login', null, { email: process.env.BOT_EMAIL, password: process.env.BOT_PASSWORD });
-  const token = login.accessToken;
+  // Session + a way to get single-use audio tickets (one per socket, so reconnects need a new one).
   let sessionId = process.env.SESSION_ID;
   let startedAt = Date.now();
-  if (!sessionId) {
-    const ws = await api('GET', '/workspaces', token);
-    const wsId = (Array.isArray(ws) ? ws : ws.items || ws.workspaces || [])[0]?.id;
-    if (!wsId) throw new Error('user has no workspace');
-    const s = await api('POST', '/copilot/sessions', token, {
-      workspaceId: wsId, title: 'Meet bot ' + new Date().toISOString().slice(0, 16), platform: 'google_meet',
-      meetingUrl: meetUrl, languages: { me: process.env.LANG_ME || 'vi', others: process.env.LANG_OTHERS || 'en' },
-      displayNames: { me: 'Tôi', others: 'Others' },
-    });
-    sessionId = s.id;
-    startedAt = Date.parse(s.startedAt || s.createdAt) || startedAt;
+  let nextTicket;
+  if (BOT_ID && SERVICE_TOKEN && WORKER_ID) {
+    const first = await workerTicket();
+    sessionId = first.sessionId;
+    startedAt = Date.parse(first.sessionStartedAt) || startedAt;
+    let pending = first;
+    nextTicket = async () => { if (pending) { const t = pending; pending = null; return t.ticket; } return (await workerTicket()).ticket; };
+  } else {
+    const login = await api('POST', '/auth/login', null, { email: process.env.BOT_EMAIL, password: process.env.BOT_PASSWORD });
+    const token = login.accessToken;
+    if (!sessionId) {
+      const ws = await api('GET', '/workspaces', token);
+      const wsId = (Array.isArray(ws) ? ws : ws.items || ws.workspaces || [])[0]?.id;
+      if (!wsId) throw new Error('user has no workspace');
+      const s = await api('POST', '/copilot/sessions', token, {
+        workspaceId: wsId, title: 'Meet bot ' + new Date().toISOString().slice(0, 16), platform: 'google_meet',
+        meetingUrl: meetUrl, languages: { me: langMe, others: langOthers },
+        displayNames: { me: 'Tôi', others: 'Others' },
+      });
+      sessionId = s.id;
+      startedAt = Date.parse(s.startedAt || s.createdAt) || startedAt;
+    }
+    nextTicket = async () => (await api('POST', `/copilot/sessions/${sessionId}/audio-ticket`, token)).ticket;
   }
   log('copilot session', sessionId);
-  const { ticket } = await api('POST', `/copilot/sessions/${sessionId}/audio-ticket`, token);
-  const wsUrl = API.replace(/^http/, 'ws') + `/copilot/sessions/${sessionId}/audio?token=${encodeURIComponent(ticket)}`;
-  const sock = new WebSocket(wsUrl);
-  sock.binaryType = 'arraybuffer';
-  await new Promise((ok, bad) => { sock.onopen = ok; sock.onerror = (e) => bad(new Error('ws error ' + (e.message || ''))); });
-  sock.send(JSON.stringify({ type: 'hello', runId: 'meetbot-' + sessionId.slice(0, 8), languageMode: 'auto', languages: ['vi', 'en'] }));
-  sock.onmessage = (m) => {
-    if (typeof m.data !== 'string') return;
-    const msg = JSON.parse(m.data);
-    if (msg.type === 'segment') log(`[${msg.channel}] ${msg.text}`);
-    else if (msg.type === 'error') log('server error', msg.code, msg.message);
-    else if (msg.type !== 'partial' && msg.type !== 'pong') log('server', msg.type);
-  };
-  sock.onclose = (e) => { log('socket closed', e.code, e.reason); process.exit(1); };
-  setInterval(() => sock.readyState === 1 && sock.send('{"type":"ping"}'), 15000);
 
-  // Caption speaker samples (wall time) for labelling utterances.
+  // Hang up in Meet (click "Leave call"), close the socket, tell the worker, exit.
+  const finish = async (status, detail) => {
+    if (leaving) return;
+    leaving = true;
+    log('leaving:', status, detail || '');
+    await page.click('button[aria-label="Leave call"]', { timeout: 3000 }).catch(() => {});
+    try { sock?.close(1000, 'bot left'); } catch { /* closed */ }
+    report(status, detail);
+    setTimeout(() => process.exit(status === 'failed' ? 1 : 0), 500);
+  };
+  process.on('message', (m) => { if (m?.type === 'leave') finish('ended', m.reason || 'leave_requested'); });
+  for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => finish('ended', 'stopped'));
+
+  // Audio socket with reconnect: audio produced while it is down is dropped (no backlog).
+  let sock = null;
+  let fails = 0;
+  const connect = async () => {
+    const ticket = await nextTicket();
+    const wsUrl = API.replace(/^http/, 'ws') + `/copilot/sessions/${sessionId}/audio?token=${encodeURIComponent(ticket)}`;
+    const s = new WebSocket(wsUrl);
+    s.binaryType = 'arraybuffer';
+    await new Promise((ok, bad) => { s.onopen = ok; s.onerror = (e) => bad(new Error('ws error ' + (e.message || ''))); });
+    s.send(JSON.stringify({ type: 'hello', runId: 'meetbot-' + sessionId.slice(0, 8), languageMode: 'auto', languages: [...new Set([langMe, langOthers])] }));
+    s.onmessage = (m) => {
+      if (typeof m.data !== 'string') return;
+      const msg = JSON.parse(m.data);
+      if (msg.type === 'segment') log(`[${msg.channel}] ${msg.text}`);
+      else if (msg.type === 'error') log('server error', msg.code, msg.message);
+      else if (msg.type !== 'partial' && msg.type !== 'pong') log('server', msg.type);
+    };
+    s.onclose = (e) => {
+      log('socket closed', e.code, e.reason);
+      if (leaving) return;
+      // 4xxx from the server = the session is over or the ticket is bad: no point retrying.
+      if (e.code >= 4000 && e.code < 5000) { finish('ended', `socket_closed_${e.code}`); return; }
+      reconnect();
+    };
+    sock = s;
+    fails = 0;
+  };
+  const reconnect = async () => {
+    while (!leaving) {
+      fails++;
+      if (fails > 8) { finish('failed', 'audio_socket_lost'); return; }
+      await sleep(Math.min(30000, 1000 * 2 ** fails));
+      try { await connect(); log('socket reconnected'); return; } catch (e) { log('reconnect failed', e.message); }
+    }
+  };
+  await connect();
+  setInterval(() => sock?.readyState === 1 && sock.send('{"type":"ping"}'), 15000);
+
+  // Caption speaker samples (wall time) for labelling utterances, plus call-state watch.
   const samples = [];
   let lastInfo = '';
+  const joinedAt = Date.now();
+  let lastOthersAt = 0;
+  let sawOthers = false;
+  let lastInCallAt = Date.now();
   setInterval(async () => {
+    if (leaving) return;
     const r = await page.evaluate(SPEAKER, BOT_NAME).catch(() => null);
     if (!r) return;
     samples.push({ t: Date.now(), s: r.speaker, names: r.names });
     while (samples.length && samples[0].t < Date.now() - 60000) samples.shift();
     const info = `captions=${r.captions} people=${r.names.join(', ')}`;
     if (info !== lastInfo) { log(info); lastInfo = info; }
+    if (r.names.length) { lastOthersAt = Date.now(); sawOthers = true; }
   }, 200);
+  // Meeting over / kicked / alone: checked every 2 s.
+  setInterval(async () => {
+    if (leaving) return;
+    const st = await page.evaluate(CALL_STATE).catch(() => 'gone');
+    if (st === 'gone') return finish('ended', 'browser_closed');
+    if (st === 'removed') return finish('ended', 'removed_from_meeting');
+    if (st === 'ended') return finish('ended', 'meeting_ended');
+    const now = Date.now();
+    // No "Leave call" button for 30 s and no known screen: the call UI is gone.
+    if (st === 'in_call') lastInCallAt = now;
+    else if (now - lastInCallAt > 30000) return finish('ended', 'call_ui_gone');
+    if (sawOthers && now - lastOthersAt > ALONE_S * 1000) return finish('ended', 'alone_in_call');
+    if (!sawOthers && now - joinedAt > EMPTY_START_S * 1000) return finish('ended', 'nobody_joined');
+  }, 2000);
   const speakerFor = (start, stop) => {
     const votes = new Map();
     let names = [];
@@ -162,7 +263,7 @@ const SPEAKER = (botName) => {
 
   const seq = [0, 0, 0];
   await page.exposeFunction('__wtAudio', (json) => {
-    if (sock.readyState !== 1) return;
+    if (sock?.readyState !== 1) return;
     const m = JSON.parse(json);
     if (m.pcm) {
       const pcm = Buffer.from(m.pcm, 'base64');
@@ -179,10 +280,10 @@ const SPEAKER = (botName) => {
     }
   });
   page.on('console', (c) => c.text().startsWith('[wt]') && log(c.text()));
+  page.on('close', () => finish('ended', 'page_closed'));
   await page.evaluate(CAPTURE, VAD_DB);
   // Captions give the speaker names; make sure they are on.
   const cap = await page.evaluate(SPEAKER, BOT_NAME);
   if (!cap.captions) { await page.keyboard.press('c').catch(() => {}); log('pressed c (captions on)'); }
-  log('streaming; Ctrl+C to stop (the bot stays in the call)');
-  process.on('SIGINT', () => { sock.close(1000, 'bot stopped'); setTimeout(() => process.exit(0), 300); });
-})().catch((e) => { console.error(e.message); process.exit(1); });
+  log('streaming');
+})().catch((e) => { console.error(e.message); report('failed', 'bot_error: ' + e.message.slice(0, 300)); setTimeout(() => process.exit(1), 300); });

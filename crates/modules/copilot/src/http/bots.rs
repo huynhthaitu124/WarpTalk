@@ -150,6 +150,7 @@ pub struct WorkerRequest {
 #[serde(rename_all = "camelCase")]
 pub struct BotTicketResponse {
     pub session_id: Uuid,
+    pub session_started_at: DateTime<Utc>,
     #[serde(flatten)]
     pub ticket: AudioTicketResponse,
 }
@@ -257,9 +258,10 @@ pub async fn audio_ticket(
     Json(req): Json<WorkerRequest>,
 ) -> AppResult<Response> {
     let b = worker_auth(&s, &headers)?;
-    let (room, t) = b.audio_ticket(id, &req.worker_id).await?;
+    let (room, started, t) = b.audio_ticket(id, &req.worker_id).await?;
     let mut resp = axum::Json(BotTicketResponse {
         session_id: room.as_uuid(),
+        session_started_at: started,
         ticket: t.into(),
     })
     .into_response();

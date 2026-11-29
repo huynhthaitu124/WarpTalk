@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 RUN npm init -y >/dev/null && npm install --omit=dev playwright-core@1.63.0 && npm cache clean --force
-COPY join.cjs bot.cjs entrypoint.sh ./
+COPY worker.cjs join.cjs bot.cjs entrypoint.sh ./
 RUN chmod +x entrypoint.sh && mkdir -p /out && chown node /out
 USER node
 ENV HIDE=xvfb CHROME_PATH=/usr/bin/chromium DISPLAY=:99 SHOT_DIR=/out
