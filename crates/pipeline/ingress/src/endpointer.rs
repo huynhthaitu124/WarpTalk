@@ -501,12 +501,22 @@ mod tests {
         assert_eq!(*trimmed_trailing_ms, 0);
     }
 
+    /// The ladder these timing tests were written against: 6 s cap, seek rung from 4 s of
+    /// speech (the defaults are 4 s / 2.5 s, which would cap or seek earlier).
+    fn ladder_cfg() -> EndpointerConfig {
+        EndpointerConfig {
+            chunk_duration_ms: 6000,
+            vad_seek_boundary_after_ms: 4000,
+            ..EndpointerConfig::default()
+        }
+    }
+
     #[test]
     fn long_turn_cuts_at_250ms_pause() {
         let mut g = Gen::new();
         // 4.5 s speech, 256 ms pause, then more speech, then a long silence.
         g.tone(4512, 0.3).silence(256).tone(1024, 0.3).silence(1600);
-        let mut ep = Endpointer::new(EndpointerConfig::default());
+        let mut ep = Endpointer::new(ladder_cfg());
         let ev = run(&mut ep, &g);
         let e = ends(&ev);
         assert_eq!(e.len(), 2, "{ev:?}");
@@ -526,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_at_6000_counts_padding_and_continues() {
+    fn cap_at_4000_counts_padding_and_continues() {
         let mut g = Gen::new();
         g.silence(640).tone(9000, 0.3).silence(1600);
         let mut ep = Endpointer::new(EndpointerConfig::default());
@@ -540,8 +550,8 @@ mod tests {
             unreachable!()
         };
         assert_eq!(*reason, EndReason::Cap);
-        // 384 ms pre-speech counts: cap fires on the first frame reaching 6000 ms.
-        assert!((6000..6000 + FRAME_MS).contains(total_ms), "{total_ms}");
+        // 384 ms pre-speech counts: cap fires on the first frame reaching 4000 ms.
+        assert!((4000..4000 + FRAME_MS).contains(total_ms), "{total_ms}");
         let EndpointEvent::UtteranceEnd { reason, .. } = e[e.len() - 1] else {
             unreachable!()
         };
@@ -758,7 +768,7 @@ mod tests {
     fn hint_cfg(ms: u32) -> EndpointerConfig {
         EndpointerConfig {
             vad_sentence_hint_hangover_ms: ms,
-            ..EndpointerConfig::default()
+            ..ladder_cfg()
         }
     }
 

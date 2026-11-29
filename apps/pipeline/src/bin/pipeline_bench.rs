@@ -25,7 +25,7 @@ const USAGE: &str = "usage: pipeline-bench [--rooms N] [--speakers N] [--seconds
 [--stt-p50-ms F] [--stt-p95-ms F] [--stt-early-ms N] [--speech-ms N] [--pause-ms N] \
 [--sample-rate HZ] [--frame-ms N] [--stt-only] [--languages N] [--workers N] \
 [--baseline] [--early-endpoint-ms N] [--no-early-mt] [--no-tts-prewarm] [--stage-capacity N] [--tts-cold-prob P] \
-[--tts-concurrency N] [--mt-p50-ms F] [--mt-p95-ms F] [--sentence-ms N] [--speech-jitter F]";
+[--tts-concurrency N] [--mt-p50-ms F] [--mt-p95-ms F] [--sentence-ms N] [--speech-jitter F] [--chunk-ms N] [--seek-after-ms N]";
 
 fn value<T: FromStr>(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<T, String> {
     let raw = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -73,6 +73,8 @@ fn parse() -> Result<(BenchConfig, bool), String> {
             "--mt-p95-ms" => cfg.mt_p95_ms = value(&mut args, &a)?,
             "--sentence-ms" => cfg.sentence_ms = value(&mut args, &a)?,
             "--speech-jitter" => cfg.speech_jitter = value(&mut args, &a)?,
+            "--chunk-ms" => cfg.chunk_ms = Some(value(&mut args, &a)?),
+            "--seek-after-ms" => cfg.seek_after_ms = Some(value(&mut args, &a)?),
             "--json" => json = true,
             "-h" | "--help" => return Err(USAGE.to_owned()),
             other => return Err(format!("unknown argument {other:?}\n{USAGE}")),

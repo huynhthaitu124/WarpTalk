@@ -107,6 +107,10 @@ pub struct BenchConfig {
     pub early_mt: bool,
     pub tts_prewarm: bool,
     pub stage_capacity: usize,
+    /// Endpointer overrides under test: hard chunk cap and the speech-so-far at which the
+    /// shorter (seek) hangover starts. `None` keeps the production defaults.
+    pub chunk_ms: Option<u32>,
+    pub seek_after_ms: Option<u32>,
     /// Tokio worker threads of the process (reported; the binary applies `--workers`).
     pub workers: Option<usize>,
 }
@@ -143,6 +147,8 @@ impl Default for BenchConfig {
             early_mt: LatencyTuning::default().early_mt,
             tts_prewarm: LatencyTuning::default().tts_prewarm,
             stage_capacity: LatencyTuning::default().stage_channel_capacity,
+            chunk_ms: None,
+            seek_after_ms: None,
             workers: None,
         }
     }
@@ -609,7 +615,15 @@ pub async fn run_bench(cfg: BenchConfig) -> BenchReport {
         stage_channel_capacity: cfg.stage_capacity,
         ..LatencyTuning::default()
     };
-    let (_cfg_tx, cfg_rx) = watch::channel(pipeline_config(&PipelineSettings::default(), &tuning));
+    let mut settings = PipelineSettings::default();
+    if let Some(ms) = cfg.chunk_ms {
+        settings.chunk_duration_ms = ms;
+    }
+    let mut pcfg = pipeline_config(&settings, &tuning);
+    if let Some(ms) = cfg.seek_after_ms {
+        pcfg.endpointer.vad_seek_boundary_after_ms = ms;
+    }
+    let (_cfg_tx, cfg_rx) = watch::channel(pcfg);
 
     let stt: Arc<dyn SpeechToText>;
     let downstream: Arc<dyn DownstreamStage>;
