@@ -6,6 +6,7 @@ use warptalk_contracts::events::SttResult;
 use warptalk_kernel::RoomId;
 
 pub mod audio;
+pub mod bot;
 
 /// Segments accepted per ingest call.
 pub const MAX_SEGMENTS_PER_CALL: usize = 50;

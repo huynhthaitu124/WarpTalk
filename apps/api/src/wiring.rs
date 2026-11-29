@@ -891,6 +891,17 @@ pub async fn build(
         if let Some(g) = glossary_service {
             module = module.with_glossary(Arc::new(crate::copilot_stt::CopilotGlossary(g)));
         }
+        // WarpBot meeting bots: workers (apps/meet-bot) authenticate with this token.
+        match std::env::var("MEET_BOT_SERVICE_TOKEN") {
+            Ok(t) if t.trim().len() >= 24 => {
+                tracing::info!("meeting bots enabled");
+                module = module.with_meeting_bots(t.trim());
+            }
+            Ok(t) if !t.trim().is_empty() => {
+                tracing::warn!("MEET_BOT_SERVICE_TOKEN shorter than 24 chars; meeting bots off");
+            }
+            _ => {}
+        }
         module
     });
 

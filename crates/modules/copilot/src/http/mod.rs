@@ -1,6 +1,7 @@
 //! HTTP surface of the copilot module.
 
 mod audio_ws;
+pub mod bots;
 mod dto;
 mod handlers;
 
@@ -11,12 +12,15 @@ use axum::extract::FromRef;
 use axum::routing::{get, post};
 use warptalk_web::JwtKeys;
 
+use crate::application::bots::BotService;
 use crate::application::service::CopilotService;
 
 #[derive(Clone)]
 pub struct AppState {
     pub service: Arc<CopilotService>,
     pub jwt: JwtKeys,
+    /// `None`: meeting bots are off (endpoints answer 503).
+    pub bots: Option<Arc<BotService>>,
 }
 
 impl FromRef<AppState> for JwtKeys {
@@ -44,5 +48,18 @@ pub fn router(state: AppState) -> Router {
             post(handlers::audio_ticket),
         )
         .route("/copilot/sessions/{id}/audio", get(audio_ws::audio_ws))
+        .route("/copilot/sessions/{id}/bots", get(bots::list_for_session))
+        .route("/copilot/bots", post(bots::invite))
+        .route("/copilot/bots/{id}", get(bots::get_one))
+        .route("/copilot/bots/{id}/leave", post(bots::leave))
+        .route("/copilot/internal/bots/claim", post(bots::claim))
+        .route(
+            "/copilot/internal/bots/{id}/status",
+            post(bots::report_status),
+        )
+        .route(
+            "/copilot/internal/bots/{id}/audio-ticket",
+            post(bots::audio_ticket),
+        )
         .with_state(state)
 }

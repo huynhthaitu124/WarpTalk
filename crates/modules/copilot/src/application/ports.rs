@@ -448,3 +448,48 @@ impl GlossaryTerms for NoGlossary {
         Vec::new()
     }
 }
+
+// ---------------------------------------------------------------- meeting bots
+
+/// Stored meeting bot (`copilot.meeting_bots`).
+#[derive(Debug, Clone)]
+pub struct BotRecord {
+    pub id: Uuid,
+    pub workspace_id: WorkspaceId,
+    pub room_id: RoomId,
+    pub requested_by: UserId,
+    pub platform: String,
+    pub meeting_url: String,
+    pub bot_name: String,
+    pub status: crate::domain::bot::BotStatus,
+    pub status_detail: Option<String>,
+    pub leave_requested: bool,
+    pub owns_session: bool,
+    pub worker_id: Option<String>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub joined_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[async_trait]
+pub trait BotRepo: Send + Sync {
+    async fn insert(&self, b: &BotRecord) -> AppResult<()>;
+    async fn get(&self, id: Uuid) -> AppResult<Option<BotRecord>>;
+    /// Newest first.
+    async fn list_for_room(&self, room: RoomId) -> AppResult<Vec<BotRecord>>;
+    /// Bots of the workspace that are not ended/failed.
+    async fn count_active(&self, ws: WorkspaceId) -> AppResult<i64>;
+    /// Atomically move the oldest `queued` bot to `joining` for `worker`.
+    async fn claim(&self, worker: &str, now: DateTime<Utc>) -> AppResult<Option<BotRecord>>;
+    /// Persist the mutable fields (status, detail, leave flag, worker, timestamps).
+    async fn update(&self, b: &BotRecord) -> AppResult<()>;
+    /// Live bots whose worker went quiet before `seen_before`, and queued bots created before
+    /// `queued_before`.
+    async fn stale(
+        &self,
+        seen_before: DateTime<Utc>,
+        queued_before: DateTime<Utc>,
+    ) -> AppResult<Vec<BotRecord>>;
+}

@@ -30,11 +30,18 @@ use infrastructure::pg_repo::PgSessionRepo;
 
 pub const MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "copilot",
-    migrations: &[Migration {
-        version: 1,
-        name: "init",
-        sql: include_str!("../migrations/0001_init.sql"),
-    }],
+    migrations: &[
+        Migration {
+            version: 1,
+            name: "init",
+            sql: include_str!("../migrations/0001_init.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "meeting_bots",
+            sql: include_str!("../migrations/0002_meeting_bots.sql"),
+        },
+    ],
 };
 
 pub struct CopilotDeps {
@@ -85,11 +92,15 @@ impl CopilotQueries {
 pub struct CopilotModule {
     service: Arc<CopilotService>,
     jwt: JwtKeys,
+    pool: PgPool,
+    clock: Arc<dyn Clock>,
+    /// Worker service token; `Some` enables meeting bots.
+    bot_token: Option<String>,
 }
 
 impl CopilotModule {
     pub fn new(deps: CopilotDeps) -> Self {
-        let repo: Arc<dyn SessionRepo> = Arc::new(PgSessionRepo::new(deps.pool));
+        let repo: Arc<dyn SessionRepo> = Arc::new(PgSessionRepo::new(deps.pool.clone()));
         let service = Arc::new(CopilotService::new(
             repo,
             deps.rooms,
@@ -97,11 +108,14 @@ impl CopilotModule {
             deps.sink,
             deps.stt_tokens,
             deps.rate_limiter,
-            deps.clock,
+            deps.clock.clone(),
         ));
         Self {
             service,
             jwt: deps.jwt,
+            pool: deps.pool,
+            clock: deps.clock,
+            bot_token: None,
         }
     }
 
@@ -135,11 +149,29 @@ impl CopilotModule {
         self
     }
 
+    /// Enable meeting bots (WarpBot): users invite a bot into a Google Meet, bot workers
+    /// (`apps/meet-bot`) authenticate with this service token (header `x-bot-token`).
+    /// An empty token leaves bots off.
+    pub fn with_meeting_bots(mut self, service_token: impl Into<String>) -> Self {
+        let t = service_token.into();
+        self.bot_token = (!t.trim().is_empty()).then_some(t);
+        self
+    }
+
     /// Routes relative to the API prefix (`/api/v1`), state applied.
     pub fn router(&self) -> axum::Router {
+        let bots = self.bot_token.as_deref().map(|t| {
+            Arc::new(application::bots::BotService::new(
+                Arc::new(infrastructure::pg_bots::PgBotRepo::new(self.pool.clone())),
+                self.service.clone(),
+                self.clock.clone(),
+                t,
+            ))
+        });
         http::router(http::AppState {
             service: self.service.clone(),
             jwt: self.jwt.clone(),
+            bots,
         })
     }
 }
