@@ -48,18 +48,8 @@ prepare_env() {
   [ -n "$(env_get AI_KEYS_KEK)" ] || { env_set AI_KEYS_KEK "$(openssl rand -base64 32)"; say "da sinh AI_KEYS_KEK"; }
   [ -n "$(env_get MEET_BOT_SERVICE_TOKEN)" ] || { env_set MEET_BOT_SERVICE_TOKEN "$(openssl rand -hex 24)"; say "da sinh MEET_BOT_SERVICE_TOKEN"; }
   if [ -z "$(env_get OPENAI_API_KEY)" ]; then
-    # Only a person can supply this one; ask once on a terminal instead of failing silently later.
-    if [ -t 0 ] && [ -z "${CI:-}" ]; then
-      local key=""
-      printf '\033[1;34m==>\033[0m Dan OPENAI_API_KEY (sk-..., Enter de bo qua): '
-      read -rs key || true; echo
-      key="$(printf '%s' "$key" | tr -d '[:space:]')"
-      if [ -n "$key" ]; then env_set OPENAI_API_KEY "$key"; say "da luu OPENAI_API_KEY vao $ENV_FILE"; fi
-    fi
-    if [ -z "$(env_get OPENAI_API_KEY)" ]; then
-      warn "OPENAI_API_KEY trong $ENV_FILE dang trong: WarpBot/pill se KHONG co transcript va goi y."
-      warn "Dien key vao $ENV_FILE roi chay lai: scripts/stack.sh up"
-    fi
+    warn "OPENAI_API_KEY trong $ENV_FILE dang trong: WarpBot/pill se KHONG co transcript va goi y."
+    warn "Dien key vao $ENV_FILE roi chay lai: scripts/stack.sh up"
   fi
 }
 
@@ -151,13 +141,6 @@ pull_images() {
   if [ "${STACK_BUILD:-0}" = 1 ]; then return 1; fi
   local token
   token="$(env_get GHCR_TOKEN)"
-  if [ -z "$token" ] && ! grep -q 'ghcr.io' "${DOCKER_CONFIG:-$HOME/.docker}/config.json" 2>/dev/null \
-     && [ -t 0 ] && [ -z "${CI:-}" ]; then
-    printf '\033[1;34m==>\033[0m Dan GHCR_TOKEN (token doc image, xin chu du an; Enter = tu build, rat lau): '
-    read -rs token || true; echo
-    token="$(printf '%s' "$token" | tr -d '[:space:]')"
-    if [ -n "$token" ]; then env_set GHCR_TOKEN "$token"; fi
-  fi
   if [ -n "$token" ]; then
     if ! printf '%s' "$token" | docker login ghcr.io -u "$(env_get GHCR_USER | grep . || echo warptalk)" --password-stdin >/dev/null 2>&1; then
       warn "GHCR_TOKEN bi tu choi (het han/sai?): sua trong $ENV_FILE. Tam thoi build tai may."
