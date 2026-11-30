@@ -190,7 +190,8 @@ export function OverlayPage() {
   const translating = state.status === 'translating';
   const tips = state.suggestions.length + state.followUps.length;
   const last = state.lines[state.lines.length - 1];
-  const wide = pinned ?? (active || hover);
+  const prompt = state.prompt;
+  const wide = prompt ? true : pinned ?? (active || hover);
   /** Hide the whole overlay (X on pill or card); reset so the pill starts closed when it is shown again. */
   const hideOverlay = () => {
     openRef.current = false;
@@ -336,6 +337,25 @@ export function OverlayPage() {
         style={{ width: wide ? 412 : 208, transition: 'width 380ms cubic-bezier(.34,1.32,.64,1), filter 150ms' }}
         // Only the width animates; the height is fixed.
         className="wt-glass wt-pill flex h-10 shrink-0 items-center gap-1 overflow-hidden rounded-full pr-1.5">
+      {prompt ? (
+        <>
+          <button type="button" onClick={() => send('start')} data-testid="copilot-pill-prompt"
+            className="flex h-full min-w-0 flex-1 items-center gap-2 pl-4 text-left">
+            <span className="min-w-0 flex-1 truncate whitespace-nowrap text-[13px] font-semibold text-[#f5f5f7]">
+              {prompt.app} call detected
+            </span>
+          </button>
+          <button type="button" data-testid="copilot-pill-start" onClick={() => send('start')}
+            className="wt-light-btn h-7 shrink-0 rounded-full px-3 text-[12px] font-semibold">
+            Start WarpTalk
+          </button>
+          <button type="button" aria-label="Not now" title="Not now" data-testid="copilot-pill-dismiss"
+            onClick={() => { send('dismiss'); hideOverlay(); }}
+            className="grid size-7 shrink-0 place-items-center rounded-full bg-[#ffffff]/[0.08] text-[#e5e5ea]/80 hover:bg-[#ffffff]/15 hover:text-[#ffffff]">
+            <X size={12} weight="bold" />
+          </button>
+        </>
+      ) : (<>
       <button type="button" onClick={() => void toggle()} aria-expanded={open} data-testid="copilot-pill"
         className="flex h-full min-w-0 flex-1 items-center gap-2 pl-4 text-left">
         <span className="min-w-0 flex-1 truncate whitespace-nowrap text-[13px] font-semibold text-ink">
@@ -369,9 +389,10 @@ export function OverlayPage() {
         className="grid size-7 shrink-0 place-items-center rounded-full bg-[#ffffff]/[0.08] text-[#e5e5ea]/80 hover:bg-[#ffffff]/15 hover:text-[#ffffff]">
         <X size={12} weight="bold" />
       </button>
+      </>)}
       </div>
 
-      {open && (
+      {open && !prompt && (
         <div ref={cardRef} style={{ transformOrigin: 'top center' }} className="wt-glass wt-glass-card relative mt-2 flex min-h-[150px] w-full flex-1 flex-col overflow-hidden rounded-[24px]" data-testid="copilot-card">
           {/* Transcript card. One compact header row (status, controls, close) keeps it short. */}
           <div className="flex h-12 shrink-0 items-center gap-2 px-3">

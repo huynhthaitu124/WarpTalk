@@ -204,7 +204,9 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             let ids = Set(DeviceManager.processObjects(for: t))
             let producing = processes.contains { ids.contains($0.objectID) && $0.isRunningOutput }
             var row: [String: Any] = ["bundleId": t.bundleID, "name": t.name, "pid": Int(t.pid), "producingAudio": producing]
-            if let open = CallWindows.isCallOpen(pid: t.pid, bundleID: t.bundleID) { row["callOpen"] = open }
+            let titles = CallWindows.titles(pid: t.pid)
+            if let open = CallWindows.isCallOpen(titles: titles, bundleID: t.bundleID) { row["callOpen"] = open }
+            if let code = CallWindows.meetCode(titles: titles) { row["callCode"] = code }
             return row
         }
     }
@@ -226,7 +228,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
 /// "Zoom Meeting", Teams' "Meeting ..."). `nil` when titles are unreadable (no Screen Recording
 /// permission) or the app is not one we know: the caller must then not infer anything.
 enum CallWindows {
-    static func isCallOpen(pid: pid_t, bundleID: String) -> Bool? {
+    /// Titles of the app's normal windows; `nil` when none is readable (no Screen Recording permission).
+    static func titles(pid: pid_t) -> [String]? {
         guard let info = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] else { return nil }
         let titles = info.compactMap { w -> String? in
@@ -234,7 +237,11 @@ enum CallWindows {
                   (w[kCGWindowLayer as String] as? Int) == 0 else { return nil }
             return w[kCGWindowName as String] as? String
         }
-        guard titles.contains(where: { !$0.isEmpty }) else { return nil }
+        return titles.contains(where: { !$0.isEmpty }) ? titles : nil
+    }
+
+    static func isCallOpen(titles: [String]?, bundleID: String) -> Bool? {
+        guard let titles else { return nil }
         let id = bundleID.lowercased()
         let matches: (String) -> Bool
         if id.contains("zoom") {
@@ -244,8 +251,18 @@ enum CallWindows {
         } else {
             // Browsers: Google Meet titles its call tab "Meet - <code>" (only the active tab of each
             // window is visible, so a switched tab reads as "no call": callers debounce).
-            matches = { $0.range(of: "^Meet [-–] [a-z]{3}-[a-z]{4}-[a-z]{3}", options: .regularExpression) != nil }
+            matches = { meetCode(title: $0) != nil }
         }
         return titles.contains(where: matches)
+    }
+
+    /// Google Meet code ("abc-defg-hij") of a call window, so the app can offer the copilot for it.
+    static func meetCode(titles: [String]?) -> String? {
+        titles?.lazy.compactMap { meetCode(title: $0) }.first
+    }
+
+    static func meetCode(title: String) -> String? {
+        guard let r = title.range(of: "^Meet [-–] [a-z]{3}-[a-z]{4}-[a-z]{3}", options: .regularExpression) else { return nil }
+        return String(title[r].suffix(12))
     }
 }

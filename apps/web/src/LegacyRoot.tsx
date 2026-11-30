@@ -18,6 +18,7 @@ import type { Messages } from "@/i18n/message-fallback";
 import { Providers } from "@/screens/providers";
 import { routes } from "@/routes.generated";
 import { hasClientSession, landingPathForSession } from "@/lib/auth/client-session";
+import { CallDetector } from "@v2/features/CallDetector";
 import { isHiddenAdminPath } from "@/lib/feature-flags";
 
 const noop = () => () => {};
@@ -102,6 +103,7 @@ export function LegacyRoot() {
       <IntlRoot>
         <Providers>
           <RouteGate />
+          <CallDetector />
         </Providers>
       </IntlRoot>
     </BrowserRouter>
