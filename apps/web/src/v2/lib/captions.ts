@@ -184,6 +184,8 @@ export function resolveSpeakers(lines: CaptionLine[], roster: SpeakerLookup[]): 
 
 /** The translation to show: the listener's language, or (original audio) the first one available. */
 export function pickTranslation(l: CaptionLine, lang: string | undefined): string | undefined {
-  if (lang && lang !== 'original') return l.translations[lang];
-  return Object.values(l.translations)[0];
+  const tr = lang && lang !== 'original' ? l.translations[lang] : Object.values(l.translations)[0];
+  // Same-language meetings get a passthrough "translation": showing it twice is noise.
+  if (!tr || tr.trim() === l.text.trim()) return undefined;
+  return tr;
 }

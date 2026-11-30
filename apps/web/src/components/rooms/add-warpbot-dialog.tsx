@@ -26,7 +26,9 @@ import { getNative } from "@v2/lib/native";
 // room languages cost no translation, but the pipeline hands them to STT as the meeting's
 // languages (code-switch hints, prompt, and the guard against stray detections). Bare ISO-639
 // codes, the same ones the pill's language picker sends.
-const SOURCE_LANGUAGE = "auto";
+// One declared language (a Vietnamese-only meeting) pins STT to it instead: auto-detect on a
+// single-language call drifts into stray languages, and the listener gets a plain transcript.
+const AUTO_SOURCE = "auto";
 const STORAGE_KEY = "warptalk.addWarpBot.languages";
 
 function storedLanguages(): string[] | null {
@@ -108,6 +110,7 @@ export function AddWarpBotDialog() {
     return Array.from(new Set(valid.length ? valid : [ownLanguage]));
   }, [picked, ownLanguage, offered, nativeSignals]);
   const listenLanguage = languages.includes(ownLanguage) ? ownLanguage : languages[0];
+  const SOURCE_LANGUAGE = languages.length === 1 ? languages[0]! : AUTO_SOURCE;
 
 
 

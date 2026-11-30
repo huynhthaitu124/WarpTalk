@@ -87,7 +87,6 @@ export function ExternalPage() {
   const parsed = useMemo(() => parseMeetingLink(link), [link]);
   /** The link is optional: without one the claim starts a desktop session. */
   const linkOk = !link.trim() || parsed.ok;
-  const sameLang = far === listen;
 
   // ---- native
   const { live, apply, dismissError, clearAuthRequired, pushError } = useCaptureLive(native);
@@ -451,11 +450,11 @@ export function ExternalPage() {
   const autoClaimed = useRef(false);
   const autoStarted = useRef(false);
   useEffect(() => {
-    if (!auto || !native || !current || roomId || autoClaimed.current || !linkOk || sameLang) return;
+    if (!auto || !native || !current || roomId || autoClaimed.current || !linkOk) return;
     autoClaimed.current = true;
     void doClaim();
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auto, native, current, roomId, linkOk, sameLang]);
+  }, [auto, native, current, roomId, linkOk]);
   useEffect(() => {
     if (!auto || !native || !r || autoStarted.current || !canCapture || roomTerminal || running || busy) return;
     const app = pickAppFor(apps, parsed.ok ? parsed.provider : undefined);
@@ -670,12 +669,12 @@ export function ExternalPage() {
                 <Field label="Title (optional)"><Input value={title} onChange={(e) => setTitle(e.target.value)} disabled={claimed} maxLength={255} /></Field>
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Far-side language" hint="What the other participants speak."><Select value={far} onValueChange={setFar} options={LANG_OPTIONS} disabled={claimed} /></Field>
-                  <Field label="Listen language" error={sameLang ? 'Pick a different language than the far side.' : undefined} hint={sameLang ? undefined : 'What you want to read or hear.'}><Select value={listen} onValueChange={setListen} options={LANG_OPTIONS} disabled={claimed} /></Field>
+                  <Field label="Listen language" hint={far === listen ? 'Same language: transcript only, no translation.' : 'What you want to read or hear.'}><Select value={listen} onValueChange={setListen} options={LANG_OPTIONS} disabled={claimed} /></Field>
                 </div>
                 {claim.isError && <Alert tone="danger" title="Could not claim the meeting">{errMsg(claim.error)}</Alert>}
                 {!claimed && (
                   <div className="flex items-center gap-3">
-                    <Button variant="primary" loading={claim.isPending} disabled={!linkOk || sameLang} onClick={() => void doClaim()}>Start translation</Button>
+                    <Button variant="primary" loading={claim.isPending} disabled={!linkOk} onClick={() => void doClaim()}>Start translation</Button>
                     <span className="text-caption text-ink-subtle">Claiming joins the existing room for this meeting or creates one.</span>
                   </div>
                 )}

@@ -8,10 +8,6 @@ use warptalk_kernel::ParticipantId;
 /// `speak_language` of a listen-only participant (e.g. a bridge viewer): never a route source.
 pub const LISTEN_ONLY: &str = "none";
 
-/// Detected per utterance: an "auto" speaker never shares a language with an "auto" listener in
-/// advance, so the pair still gets a route (otherwise the speaker is never transcribed).
-pub const AUTO: &str = "auto";
-
 /// A CONNECTED participant as seen by the planner.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteSpeaker {
@@ -57,15 +53,14 @@ impl RoutePlan {
     }
 }
 
-/// Wanted routes: every ordered pair (speaker, listener), speaker != listener, with different languages.
+/// Wanted routes: every ordered pair (speaker, listener), speaker != listener. Equal languages
+/// still get a route: the listener needs the transcript (a Vietnamese-only meeting), MT passes the
+/// text through unchanged and TTS never dubs a passthrough.
 pub fn plan_routes(participants: &[RouteSpeaker], existing: &[ExistingRoute]) -> RoutePlan {
     let mut wanted: HashMap<(ParticipantId, ParticipantId), NewRoute> = HashMap::new();
     for s in participants {
         for l in participants {
-            if s.id == l.id
-                || s.speak_language == LISTEN_ONLY
-                || (s.speak_language == l.listen_language && s.speak_language != AUTO)
-            {
+            if s.id == l.id || s.speak_language == LISTEN_ONLY {
                 continue;
             }
             wanted.insert(
@@ -106,6 +101,8 @@ pub fn plan_routes(participants: &[RouteSpeaker], existing: &[ExistingRoute]) ->
 mod tests {
     use super::*;
 
+    const AUTO: &str = "auto";
+
     #[test]
     fn listen_only_participants_are_never_a_route_source() {
         let standin = sp("vi", "vi", false);
@@ -130,9 +127,14 @@ mod tests {
     }
 
     #[test]
-    fn same_fixed_language_gets_no_route() {
+    fn same_fixed_language_still_gets_a_transcript_route() {
         let plan = plan_routes(&[sp("vi", "vi", false), sp("vi", "vi", false)], &[]);
-        assert!(plan.add.is_empty());
+        assert_eq!(plan.add.len(), 2);
+        assert!(
+            plan.add
+                .iter()
+                .all(|r| r.source_language == "vi" && r.target_language == "vi")
+        );
     }
 
     fn sp(speak: &str, listen: &str, clone: bool) -> RouteSpeaker {
@@ -145,17 +147,16 @@ mod tests {
     }
 
     #[test]
-    fn pairs_skip_equal_languages_and_self() {
+    fn pairs_skip_self_only() {
         let a = sp("vi", "vi", false);
         let b = sp("en", "en", false);
         let c = sp("vi", "vi", false);
         let plan = plan_routes(&[a.clone(), b.clone(), c.clone()], &[]);
-        // a->b, c->b, b->a, b->c ; a<->c same language
-        assert_eq!(plan.add.len(), 4);
+        // every ordered pair of distinct participants, a<->c (same language) included
+        assert_eq!(plan.add.len(), 6);
         assert!(plan.add.iter().all(|r| r.source != r.target));
         assert!(
-            !plan
-                .add
+            plan.add
                 .iter()
                 .any(|r| r.source == a.id && r.target == c.id)
         );
@@ -183,16 +184,17 @@ mod tests {
         let p = plan_routes(std::slice::from_ref(&a), &existing);
         assert_eq!(p.remove.len(), 2);
         assert!(p.add.is_empty());
-        // b now listens in vi: a->b disappears, b->a language unchanged
+        // b now listens in vi: a->b is replaced (vi->vi), b->a unchanged
         b.listen_language = "vi".into();
         let p = plan_routes(&[a.clone(), b.clone()], &existing);
         assert_eq!(p.remove.len(), 1);
-        assert!(p.add.is_empty());
-        // b now speaks vi: b->a disappears; a->b target changed? listen vi != en -> removed above
+        assert_eq!(p.add.len(), 1);
+        assert_eq!(p.add[0].target_language, "vi");
+        // b now speaks vi too: both routes are replaced
         b.speak_language = "vi".into();
         let p = plan_routes(&[a, b], &existing);
         assert_eq!(p.remove.len(), 2);
-        assert!(p.add.is_empty());
+        assert_eq!(p.add.len(), 2);
     }
 
     #[test]

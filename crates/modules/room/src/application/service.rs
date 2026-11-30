@@ -783,7 +783,7 @@ impl RoomService {
             }
         }
         // A claim that names no caption language listens in the first target that differs from
-        // the source: with listen == speak no audio route exists and nothing is transcribed.
+        // the source (a translation by default); same-language rooms pass listenLanguage.
         let listen_language = req
             .listen_language
             .clone()
