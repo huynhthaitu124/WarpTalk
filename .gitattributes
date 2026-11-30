@@ -1,0 +1,6 @@
+# Testers on Windows clone with core.autocrlf=true by default: CRLF in shell scripts, entrypoints,
+# Dockerfiles or .env files breaks bash and the containers ("\r: command not found"). Keep LF everywhere.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf

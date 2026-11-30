@@ -47,8 +47,18 @@ prepare_env() {
   [ -n "$(env_get AI_KEYS_KEK)" ] || { env_set AI_KEYS_KEK "$(openssl rand -base64 32)"; say "da sinh AI_KEYS_KEK"; }
   [ -n "$(env_get MEET_BOT_SERVICE_TOKEN)" ] || { env_set MEET_BOT_SERVICE_TOKEN "$(openssl rand -hex 24)"; say "da sinh MEET_BOT_SERVICE_TOKEN"; }
   if [ -z "$(env_get OPENAI_API_KEY)" ]; then
-    warn "OPENAI_API_KEY trong $ENV_FILE dang trong: WarpBot/pill se KHONG co transcript va goi y."
-    warn "Dien key vao $ENV_FILE roi chay lai: scripts/stack.sh up"
+    # Only a person can supply this one; ask once on a terminal instead of failing silently later.
+    if [ -t 0 ] && [ -z "${CI:-}" ]; then
+      local key=""
+      printf '\033[1;34m==>\033[0m Dan OPENAI_API_KEY (sk-..., Enter de bo qua): '
+      read -rs key || true; echo
+      key="$(printf '%s' "$key" | tr -d '[:space:]')"
+      if [ -n "$key" ]; then env_set OPENAI_API_KEY "$key"; say "da luu OPENAI_API_KEY vao $ENV_FILE"; fi
+    fi
+    if [ -z "$(env_get OPENAI_API_KEY)" ]; then
+      warn "OPENAI_API_KEY trong $ENV_FILE dang trong: WarpBot/pill se KHONG co transcript va goi y."
+      warn "Dien key vao $ENV_FILE roi chay lai: scripts/stack.sh up"
+    fi
   fi
 }
 
@@ -111,11 +121,21 @@ seed_demo() {
   code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 -X POST -H 'content-type: application/json' \
     --data "{\"email\":\"$DEMO_HOST_EMAIL\",\"password\":\"$DEMO_PASSWORD\"}" "$api/api/v1/auth/login" || true)"
   if [ "$code" = 200 ]; then DEMO_READY=1; return 0; fi
-  command -v jq >/dev/null || { warn "thieu jq nen chua tao tai khoan demo (brew install jq roi chay lai stack.sh up)"; return 0; }
   say "tao tai khoan demo ($DEMO_HOST_EMAIL, $DEMO_GUEST_EMAIL)"
   log="$(mktemp)"
-  if API_URL="$api" REDIS_URL="redis://localhost:$(env_get REDIS_PORT)" DEMO_HOST_EMAIL="$DEMO_HOST_EMAIL" \
-     DEMO_GUEST_EMAIL="$DEMO_GUEST_EMAIL" DEMO_PASSWORD="$DEMO_PASSWORD" bash scripts/demo-seed.sh >"$log" 2>&1; then
+  if command -v jq >/dev/null && command -v curl >/dev/null; then
+    API_URL="$api" REDIS_URL="redis://localhost:$(env_get REDIS_PORT)" DEMO_HOST_EMAIL="$DEMO_HOST_EMAIL" \
+      DEMO_GUEST_EMAIL="$DEMO_GUEST_EMAIL" DEMO_PASSWORD="$DEMO_PASSWORD" bash scripts/demo-seed.sh >"$log" 2>&1
+  else
+    # No jq on a clean Mac or in Git Bash on Windows: run the seed in a throwaway container on the
+    # stack's network (script piped on stdin, so no volume paths to translate on Windows).
+    local net
+    net="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$(compose ps -q api)" | awk '{print $1}')"
+    docker run --rm -i --network "$net" -e API_URL=http://api:8080 -e REDIS_URL=redis://redis:6379 \
+      -e DEMO_HOST_EMAIL="$DEMO_HOST_EMAIL" -e DEMO_GUEST_EMAIL="$DEMO_GUEST_EMAIL" -e DEMO_PASSWORD="$DEMO_PASSWORD" \
+      alpine:3.20 sh -c 'apk add -q --no-cache bash curl jq redis >/dev/null && bash -s' <scripts/demo-seed.sh >"$log" 2>&1
+  fi
+  if [ "$?" = 0 ]; then
     DEMO_READY=1
   else
     warn "tao tai khoan demo that bai (van dung duoc 'Create account' trong app):"; tail -n 5 "$log" >&2
