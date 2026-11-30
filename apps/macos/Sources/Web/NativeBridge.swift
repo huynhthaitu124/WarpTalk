@@ -206,7 +206,13 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             var row: [String: Any] = ["bundleId": t.bundleID, "name": t.name, "pid": Int(t.pid), "producingAudio": producing]
             let titles = CallWindows.titles(pid: t.pid)
             if let open = CallWindows.isCallOpen(titles: titles, bundleID: t.bundleID) { row["callOpen"] = open }
-            if let code = CallWindows.meetCode(titles: titles) { row["callCode"] = code }
+            if let code = CallWindows.meetCode(titles: titles) {
+                row["callCode"] = code
+            } else if titles == nil, let codes = BrowserTabs.meetCodes(bundleID: t.bundleID) {
+                // No Screen Recording permission: ask the browser for its tab URLs (Automation prompt once).
+                row["callOpen"] = !codes.isEmpty
+                if let code = codes.first { row["callCode"] = code }
+            }
             return row
         }
     }
@@ -264,5 +270,67 @@ enum CallWindows {
     static func meetCode(title: String) -> String? {
         guard let r = title.range(of: "^Meet [-–] [a-z]{3}-[a-z]{4}-[a-z]{3}", options: .regularExpression) else { return nil }
         return String(title[r].suffix(12))
+    }
+}
+
+/// Google Meet codes of the open tabs of a running browser, read via Apple Events (`osascript`), so
+/// call detection works without Screen Recording permission. macOS asks the user once ("WarpTalk wants
+/// to control Google Chrome"). Runs off the main thread (the consent dialog would block it) and is
+/// cached: callers poll, the first call returns `nil` and later ones the latest result.
+enum BrowserTabs {
+    private static let scripts: [String: String] = [
+        "com.google.Chrome": "tell application id \"com.google.Chrome\" to get URL of every tab of every window",
+        "com.apple.Safari": "tell application id \"com.apple.Safari\" to get URL of every tab of every window",
+    ]
+    private static let queue = DispatchQueue(label: "warptalk.browser-tabs")
+    private static let lock = NSLock()
+    private static var cache: [String: (codes: [String]?, at: Date)] = [:]
+    private static var running: Set<String> = []
+
+    /// `nil` = unknown (not a supported browser, no result yet, or Automation denied).
+    static func meetCodes(bundleID: String) -> [String]? {
+        guard let script = scripts[bundleID] else { return nil }
+        lock.lock()
+        let hit = cache[bundleID]
+        let start = (hit.map { Date().timeIntervalSince($0.at) > 2 } ?? true) && !running.contains(bundleID)
+        if start { running.insert(bundleID) }
+        lock.unlock()
+        if start {
+            queue.async {
+                let codes = run(script).map(codesIn)
+                lock.lock()
+                cache[bundleID] = (codes, Date())
+                running.remove(bundleID)
+                lock.unlock()
+            }
+        }
+        return hit?.codes
+    }
+
+    static func codesIn(_ text: String) -> [String] {
+        let re = try? NSRegularExpression(pattern: "meet\\.google\\.com/([a-z]{3}-[a-z]{4}-[a-z]{3})(?![a-z])")
+        let ns = text as NSString
+        var out: [String] = []
+        for m in re?.matches(in: text, range: NSRange(location: 0, length: ns.length)) ?? [] {
+            let c = ns.substring(with: m.range(at: 1))
+            if !out.contains(c) { out.append(c) }
+        }
+        return out
+    }
+
+    /// stdout of `osascript -e script`, `nil` on failure (denied, browser busy, timeout).
+    private static func run(_ script: String) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-e", script]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        // The first run waits for the user's consent click; give up after a minute.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60) { if p.isRunning { p.terminate() } }
+        let data = out.fileHandleForReading.readDataToEndOfFile() // drains the pipe, so large outputs never block
+        p.waitUntilExit()
+        return p.terminationStatus == 0 ? String(data: data, encoding: .utf8) : nil
     }
 }
