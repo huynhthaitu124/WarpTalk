@@ -478,7 +478,9 @@
       "meet_rejected": "Meet が参加を拒否しました",
       "prejoin_failed": "会議を開けませんでした",
       "join_error": "参加できませんでした",
-      "audio_socket_lost": "音声接続が切れました"
+      "audio_socket_lost": "音声接続が切れました",
+      "invalid_meeting": "会議リンクが存在しません",
+      "worker_error": "ボットでエラーが発生しました"
     },
     "leave": "通話から外す",
     "leaveFailed": "WarpBot を外せませんでした。"

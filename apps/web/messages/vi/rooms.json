@@ -478,7 +478,9 @@
       "meet_rejected": "Meet từ chối",
       "prejoin_failed": "không mở được cuộc họp",
       "join_error": "không vào được",
-      "audio_socket_lost": "mất kết nối âm thanh"
+      "audio_socket_lost": "mất kết nối âm thanh",
+      "invalid_meeting": "link cuộc họp không tồn tại",
+      "worker_error": "bot gặp lỗi"
     },
     "leave": "Mời ra khỏi cuộc gọi",
     "leaveFailed": "Không mời WarpBot ra được."

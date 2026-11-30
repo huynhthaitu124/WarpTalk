@@ -141,6 +141,8 @@ async function rawCdp() {
     await sleep(800);
     await reattach();
     if (await find('//*[contains(., "You can\'t join this video call")]')) { await shot('rejected'); throw new Error('Meet rejected the join'); }
+    // Wrong, expired or deleted code: Meet never shows a pre-join screen, so fail now instead of after 60 s.
+    if (await find('//*[contains(., "Check your meeting code") or contains(., "Invalid video call name")]')) { await shot('invalid'); throw new Error('meeting code does not exist'); }
     // A fresh profile gets a device dialog on top of everything; dismiss it (twice at most).
     const noDev = noDevClicks < 2 && (await find(btn('Continue without microphone')));
     if (noDev) { await click(noDev); noDevClicks++; log('continue without mic/cam'); await sleep(800); continue; }
@@ -180,7 +182,7 @@ async function rawCdp() {
   if (process.env.NO_BOT !== '1') require('./bot.cjs');
 })().catch((e) => {
   console.error('[join]', e.message);
-  const code = /rejected/.test(e.message) ? 'meet_rejected' : /refused/.test(e.message) ? 'admission_denied'
+  const code = /does not exist/.test(e.message) ? 'invalid_meeting' : /rejected/.test(e.message) ? 'meet_rejected' : /refused/.test(e.message) ? 'admission_denied'
     : /in time/.test(e.message) ? 'admission_timeout' : /Ask to join/.test(e.message) ? 'prejoin_failed' : 'join_error';
   report('failed', `${code}: ${e.message}`);
   setTimeout(() => process.exit(1), 200);

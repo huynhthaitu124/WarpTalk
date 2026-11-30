@@ -478,7 +478,9 @@
       "meet_rejected": "Meet refused the join",
       "prejoin_failed": "could not open the meeting",
       "join_error": "could not join",
-      "audio_socket_lost": "audio connection lost"
+      "audio_socket_lost": "audio connection lost",
+      "invalid_meeting": "the meeting link does not exist",
+      "worker_error": "the bot crashed"
     },
     "leave": "Remove from call",
     "leaveFailed": "Could not remove WarpBot."

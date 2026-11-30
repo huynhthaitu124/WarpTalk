@@ -30,13 +30,25 @@ export function WarpBotStatus({ roomId }: { roomId: string }) {
 
   const live = botIsActive(bot);
   const label = t(`status.${bot.status}`, { name: bot.botName });
-  const detail = bot.status === "failed" && bot.statusDetail ? t.has(`reason.${bot.statusDetail}`) ? t(`reason.${bot.statusDetail}`) : bot.statusDetail : null;
+  const detail = bot.status === "failed" ? failureReason(bot.statusDetail) : null;
+
+  // Workers report `code: free text` (e.g. "admission_timeout: host did not admit..."); show the
+  // translated code only. The raw text stays in the tooltip for support.
+  function failureReason(raw: string | null | undefined): string {
+    const code = (raw ?? "").split(":")[0].trim();
+    const key = code.startsWith("worker_child_exit") ? "worker_error" : code;
+    return key && t.has(`reason.${key}`) ? t(`reason.${key}`) : t("reason.join_error");
+  }
 
   return (
     <div className="flex items-center gap-2 rounded-lg bg-surface-2 px-2.5 py-1.5 text-[12px] text-ink" role="status">
       <span className={cn("size-2 shrink-0 rounded-full", TONE[bot.status])} aria-hidden />
       <span>{label}</span>
-      {detail ? <span className="text-ink-muted">· {detail}</span> : null}
+      {detail ? (
+        <span className="text-ink-muted" title={bot.statusDetail ?? undefined}>
+          · {detail}
+        </span>
+      ) : null}
       {live && bot.status !== "leaving" ? (
         <button
           type="button"
