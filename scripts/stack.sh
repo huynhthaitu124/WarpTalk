@@ -2,8 +2,8 @@
 # One command for testers: the whole WarpTalk backend in Docker (postgres, redis, qdrant, livekit,
 # pipeline, migrator, api, worker, web). No Rust/Node toolchain needed on the host.
 #
-#   scripts/stack.sh up       # pull prebuilt images (or build), start everything, wait for the API
-#   scripts/stack.sh up --build   # build from this checkout instead of pulling (STACK_BUILD=1)
+#   scripts/stack.sh up       # build (or pull if GHCR_TOKEN is set), start everything, wait for the API
+#   scripts/stack.sh up --build   # always build from this checkout (STACK_BUILD=1)
 #   scripts/stack.sh down     # stop (data volumes are kept)
 #   scripts/stack.sh logs [service...]
 #   scripts/stack.sh status
@@ -141,6 +141,8 @@ pull_images() {
   if [ "${STACK_BUILD:-0}" = 1 ]; then return 1; fi
   local token
   token="$(env_get GHCR_TOKEN)"
+  # Images are private: without a token there is nothing to pull, build from this checkout.
+  [ -n "$token" ] || return 1
   if [ -n "$token" ]; then
     if ! printf '%s' "$token" | docker login ghcr.io -u "$(env_get GHCR_USER | grep . || echo warptalk)" --password-stdin >/dev/null 2>&1; then
       warn "GHCR_TOKEN bi tu choi (het han/sai?): sua trong $ENV_FILE. Tam thoi build tai may."
