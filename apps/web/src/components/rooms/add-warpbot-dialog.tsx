@@ -18,7 +18,7 @@ import { useUIStore } from "@/stores/ui-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { externalMeetingHref } from "@v2/lib/bridge";
 import { ApiError } from "@v2/lib/api";
-import { useInviteBot } from "@v2/lib/copilot";
+import { MEETING_BOTS_ENABLED, useInviteBot } from "@v2/lib/copilot";
 import { getNative } from "@v2/lib/native";
 
 // "auto": the pipeline detects what each speaker says (no fixed hint). The languages the user
@@ -126,7 +126,7 @@ export function AddWarpBotDialog() {
     parsedLink?.ok && parsedLink.provider === "google_meet"
       ? (parsedLink.url ?? `https://meet.google.com/${parsedLink.code}`)
       : null;
-  const botEligible = !!botMeetUrl;
+  const botEligible = MEETING_BOTS_ENABLED && !!botMeetUrl;
   const botOn = botEligible && (sendBot ?? !getNative());
   const pending = claim.isPending || inviteBot.isPending;
 

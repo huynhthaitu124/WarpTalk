@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import { getErrorMessage } from "@/lib/api/errors";
 import { cn } from "@/lib/utils";
-import { botIsActive, useLeaveBot, useSessionBots, type BotStatus } from "@v2/lib/copilot";
+import { MEETING_BOTS_ENABLED, botIsActive, useLeaveBot, useSessionBots, type BotStatus } from "@v2/lib/copilot";
 
 const TONE: Record<BotStatus, string> = {
   queued: "bg-amber-400",
@@ -23,10 +23,10 @@ const TONE: Record<BotStatus, string> = {
  */
 export function WarpBotStatus({ roomId }: { roomId: string }) {
   const t = useTranslations("rooms.warpbot");
-  const bots = useSessionBots(roomId);
+  const bots = useSessionBots(MEETING_BOTS_ENABLED ? roomId : undefined);
   const leave = useLeaveBot(roomId);
   const bot = bots.data?.[0];
-  if (!bot) return null;
+  if (!MEETING_BOTS_ENABLED || !bot) return null;
 
   const live = botIsActive(bot);
   const label = t(`status.${bot.status}`, { name: bot.botName });

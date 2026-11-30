@@ -67,6 +67,10 @@ export function parseSession(v: unknown): CopilotSession | null {
   };
 }
 
+// Meeting bots (WarpBot joins the call itself) are hidden until a real-Meet run is signed off;
+// the API routes stay. Flip to true to show the New meeting toggle and the status chip again.
+export const MEETING_BOTS_ENABLED = false;
+
 export const IN_PROGRESS = 'IN_PROGRESS';
 export const sessionIsLive = (s?: Pick<CopilotSession, 'status'> | null) => s?.status === IN_PROGRESS;
 
