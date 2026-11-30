@@ -19,5 +19,3 @@ dump.rdb
 apps/macos/CopilotCore/CopilotCore.xcframework/
 apps/macos/CopilotCore/Sources/CopilotCore/CopilotCore.swift
 
-# Tester setup files hold private tokens (scripts/tester-kit.sh)
-dist/warptalk-setup*.sh

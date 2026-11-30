@@ -30,7 +30,7 @@ Cổng cần trống: 5432 (Postgres), 6379 (Redis), 6333/6334 (Qdrant), 7880/78
 
 ## 1.1 Cho tester: cả stack trong Docker (1 lệnh)
 
-**Cách nhanh nhất (1 file, không hỏi gì):** chủ dự án chạy `scripts/tester-kit.sh` (lấy `OPENAI_API_KEY` từ env hoặc `deploy/docker/.env`) để sinh `dist/warptalk-setup.sh`, gửi riêng file đó cho tester (chứa key, không commit). Tester chỉ chạy `bash warptalk-setup.sh` (Terminal trên macOS, Git Bash trên Windows; cần sẵn Docker Desktop ≥ 8 GB RAM và git). Script tự clone/pull vào `~/WarpTalk`, ghi `.env`, build image tại máy (lần đầu 20-40 phút), chạy stack, tạo tài khoản demo, và trên macOS cài bản `WarpTalk.app` mới nhất. Chạy lại để cập nhật. Windows chưa có app desktop: dùng web `http://localhost:3000`.
+**Cách nhanh nhất (1 file):** tester tải `warptalk-setup.sh` từ trang release mới nhất (https://github.com/huynhthaitu124/WarpTalk/releases/latest) rồi chạy `bash warptalk-setup.sh` (Terminal trên macOS, Git Bash trên Windows; cần sẵn Docker Desktop ≥ 8 GB RAM và git). Script hỏi 1 lần OpenAI API key **của tester** (gõ ẩn, lưu trong `~/WarpTalk/deploy/docker/.env`, các lần sau không hỏi lại; chạy không tương tác: `OPENAI_API_KEY=sk-... bash warptalk-setup.sh`), rồi tự clone/pull vào `~/WarpTalk`, build image tại máy (lần đầu 20-40 phút), chạy stack, tạo tài khoản demo, và trên macOS cài bản `WarpTalk.app` mới nhất. Chạy lại để cập nhật. Windows chưa có app desktop: dùng web `http://localhost:3000`.
 
 Không cần Rust/Node trên máy, chỉ Docker Desktop. Chạy postgres, redis, qdrant, livekit, pipeline, migrator, api, worker, web:
 

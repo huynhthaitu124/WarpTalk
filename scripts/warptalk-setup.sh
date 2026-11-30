@@ -1,39 +1,16 @@
 #!/bin/bash
-# For the project owner: writes ONE self-contained setup script for testers, with the OpenAI key
-# baked in. Send that file privately (it holds the key, never commit it).
-#
-#   scripts/tester-kit.sh                 # -> dist/warptalk-setup.sh
-#   scripts/tester-kit.sh path/out.sh
-#
-# Values come from the environment or deploy/docker/.env:
-#   OPENAI_API_KEY  key the testers' stack uses for transcripts/suggestions (optional, bill goes to you).
-#
-# The tester then runs:   bash warptalk-setup.sh   (macOS Terminal, or Git Bash on Windows)
-# It installs/updates the repo in ~/WarpTalk, writes .env, builds the images (first run 20-40 min), starts the stack,
-# seeds the demo accounts and (macOS) installs the latest WarpTalk.app. Re-run it to update.
-set -euo pipefail
-cd "$(dirname "$0")/.."
-
-OUT="${1:-dist/warptalk-setup.sh}"
-ENV_FILE=deploy/docker/.env
-from_env() { local v="${!1:-}"; [ -n "$v" ] || v="$(grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -n1 | cut -d= -f2- || true)"; printf '%s' "$v"; }
-
-OPENAI_API_KEY="$(from_env OPENAI_API_KEY)"
-[ -n "$OPENAI_API_KEY" ] || echo "!! OPENAI_API_KEY trong: tester se khong co transcript/goi y" >&2
-
-mkdir -p "$(dirname "$OUT")"
-umask 077
-{
-  echo '#!/bin/bash'
-  echo '# WarpTalk tester setup. Run:  bash warptalk-setup.sh   (re-run any time to update)'
-  echo '# Contains a private API key: do not share or upload this file.'
-  printf 'WT_OPENAI_API_KEY=%q\n' "$OPENAI_API_KEY"
-  cat <<'BODY'
+# WarpTalk tester setup: one file, no GitHub account needed. Download it from the release page and run:
+#   bash warptalk-setup.sh        (macOS Terminal, or Git Bash on Windows; re-run any time to update)
+# It installs/updates the repo in ~/WarpTalk, asks once for YOUR OpenAI API key (kept only in
+# ~/WarpTalk/deploy/docker/.env), builds the images (first run 20-40 min), starts the stack,
+# seeds the demo accounts and (macOS) installs the latest WarpTalk.app.
+# Non-interactive: OPENAI_API_KEY=sk-... bash warptalk-setup.sh
 set -euo pipefail
 WT_REPO=https://github.com/huynhthaitu124/WarpTalk.git
 WT_RELEASE_API=https://api.github.com/repos/huynhthaitu124/WarpTalk/releases/latest
 DIR="${WARPTALK_DIR:-$HOME/WarpTalk}"
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31mLOI:\033[0m %s\n' "$*" >&2; exit 1; }
 OS="$(uname -s)"
 
@@ -60,17 +37,36 @@ cd "$DIR"
 
 ENV_FILE=deploy/docker/.env
 [ -f "$ENV_FILE" ] || cp deploy/docker/.env.example "$ENV_FILE"
+env_get() { grep -E "^$1=" "$ENV_FILE" | tail -n1 | cut -d= -f2- || true; }
 setenv() { # $1 name, $2 value: replace or append, value never printed
   local tmp; tmp="$(mktemp)"
   awk -v k="$1" -v v="$2" 'BEGIN{d=0} $0 ~ "^"k"=" {print k"="v; d=1; next} {print} END{if(!d) print k"="v}' "$ENV_FILE" >"$tmp"
   cat "$tmp" >"$ENV_FILE"; rm -f "$tmp"
 }
-[ -z "$WT_OPENAI_API_KEY" ] || setenv OPENAI_API_KEY "$WT_OPENAI_API_KEY"
+
+# The tester's own OpenAI key (transcripts, translation, suggestions are billed to it). Asked once;
+# later runs keep the saved one. Typed input is hidden.
+key="${OPENAI_API_KEY:-}"
+if [ -z "$key" ] && [ -z "$(env_get OPENAI_API_KEY)" ]; then
+  if [ -r /dev/tty ]; then
+    printf 'Nhap OpenAI API key cua ban (sk-..., lay tai https://platform.openai.com/api-keys; Enter de bo qua): ' >/dev/tty
+    IFS= read -rs key </dev/tty || key=""
+    printf '\n' >/dev/tty
+  fi
+  [ -n "$key" ] || warn "chua co OpenAI key: WarpBot/pill se KHONG co transcript/goi y. Chay lai script de nhap."
+fi
+key="$(printf '%s' "$key" | tr -d '[:space:]')"
+if [ -n "$key" ]; then
+  case "$key" in sk-*) ;; *) warn "key khong bat dau bang sk-: van luu, kiem tra lai neu khong co transcript" ;; esac
+  setenv OPENAI_API_KEY "$key"
+  say "da luu OpenAI key vao $DIR/$ENV_FILE"
+fi
+unset key
 
 # The Rust build needs RAM: Docker Desktop below ~6 GB tends to kill rustc (Settings > Resources).
 mem="$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)"
 if [ "${mem:-0}" -lt 6000000000 ] 2>/dev/null; then
-  printf '!! Docker Desktop chi co %s MB RAM: nen tang len 8 GB (Settings > Resources) neu build bi loi\n' "$((mem / 1048576))" >&2
+  warn "Docker Desktop chi co $((mem / 1048576)) MB RAM: nen tang len 8 GB (Settings > Resources) neu build bi loi"
 fi
 say "build + chay stack (lan dau 20-40 phut, cac lan sau nhanh)"
 bash scripts/stack.sh up </dev/null
@@ -80,7 +76,7 @@ if [ "$OS" = Darwin ]; then
   want="$(printf '%s' "$url" | sed -n 's/.*WarpTalk-\(.*\)-macos\.zip$/\1/p')"
   have="$(defaults read /Applications/WarpTalk.app/Contents/Info CFBundleShortVersionString 2>/dev/null || true)"
   if [ -z "$url" ]; then
-    printf '!! khong tim thay ban app macOS moi nhat, bo qua buoc cai app\n' >&2
+    warn "khong tim thay ban app macOS moi nhat, bo qua buoc cai app"
   elif [ "$have" = "$want" ]; then
     say "WarpTalk.app $have da la ban moi nhat"
   else
@@ -91,7 +87,3 @@ else
   say "Windows: chua co app desktop, dung ban web: http://localhost:3000"
 fi
 say "xong. Chay lai file nay bat cu luc nao de cap nhat."
-BODY
-} >"$OUT"
-chmod 700 "$OUT"
-echo "Da tao $OUT  -> gui rieng cho tester (chua OpenAI key, khong commit/khong dang len)."
