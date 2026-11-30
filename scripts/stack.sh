@@ -2,7 +2,8 @@
 # One command for testers: the whole WarpTalk backend in Docker (postgres, redis, qdrant, livekit,
 # pipeline, migrator, api, worker, web). No Rust/Node toolchain needed on the host.
 #
-#   scripts/stack.sh up       # build + start everything, wait until the API answers
+#   scripts/stack.sh up       # pull prebuilt images (or build), start everything, wait for the API
+#   scripts/stack.sh up --build   # build from this checkout instead of pulling (STACK_BUILD=1)
 #   scripts/stack.sh down     # stop (data volumes are kept)
 #   scripts/stack.sh logs [service...]
 #   scripts/stack.sh status
@@ -143,13 +144,47 @@ seed_demo() {
   rm -f "$log"
 }
 
+# Prebuilt multi-arch images from CI (ghcr.io, private): log in with a read-only token, then pull.
+# Returns 1 (=> build locally) when asked to build, when there is no token, or when the pull fails.
+APP_SERVICES="migrator api worker web pipeline"
+pull_images() {
+  if [ "${STACK_BUILD:-0}" = 1 ]; then return 1; fi
+  local token
+  token="$(env_get GHCR_TOKEN)"
+  if [ -z "$token" ] && ! grep -q 'ghcr.io' "${DOCKER_CONFIG:-$HOME/.docker}/config.json" 2>/dev/null \
+     && [ -t 0 ] && [ -z "${CI:-}" ]; then
+    printf '\033[1;34m==>\033[0m Dan GHCR_TOKEN (token doc image, xin chu du an; Enter = tu build, rat lau): '
+    read -rs token || true; echo
+    token="$(printf '%s' "$token" | tr -d '[:space:]')"
+    if [ -n "$token" ]; then env_set GHCR_TOKEN "$token"; fi
+  fi
+  if [ -n "$token" ]; then
+    if ! printf '%s' "$token" | docker login ghcr.io -u "$(env_get GHCR_USER | grep . || echo warptalk)" --password-stdin >/dev/null 2>&1; then
+      warn "GHCR_TOKEN bi tu choi (het han/sai?): sua trong $ENV_FILE. Tam thoi build tai may."
+      return 1
+    fi
+  fi
+  say "tai image dung san (tag $(env_get WARPTALK_TAG | grep . || echo latest))"
+  # shellcheck disable=SC2086
+  if ! compose pull -q $APP_SERVICES; then
+    warn "khong tai duoc image (chua co token hoac chua duoc cap quyen): build tai may."
+    return 1
+  fi
+}
+
 case "$CMD" in
   up)
     prepare_env
     # Ports held by our own running stack are fine; only check on a cold start.
     [ -n "$(compose ps --status running -q api 2>/dev/null || true)" ] || check_ports
-    say "build + chay stack (lan dau mat vai phut: build Rust + pipeline LiveKit)"
-    compose up -d --build "$@"
+    if [ "${1:-}" = "--build" ]; then STACK_BUILD=1; shift; fi
+    if pull_images; then
+      say "chay stack"
+      compose up -d --no-build "$@"
+    else
+      say "build + chay stack (lan dau mat 20-40 phut: build Rust + pipeline LiveKit)"
+      compose up -d --build "$@"
+    fi
     wait_api
     DEMO_READY=0
     seed_demo
@@ -170,5 +205,5 @@ EOF
   down)   compose down "$@" ;;
   logs)   compose logs -f --tail=200 "$@" ;;
   status) compose ps ;;
-  *) sed -n '2,12p' "$0"; exit 2 ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

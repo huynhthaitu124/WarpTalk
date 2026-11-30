@@ -5,7 +5,7 @@
 #
 # Mac dinh: chi postgres:16, redis:7, qdrant (cho dev-up.sh chay cargo tren host).
 # Profile "apps": toan bo stack trong Docker, gom ca livekit + pipeline (WarpBot/pill can de co transcript).
-#   scripts/stack.sh up      (= docker compose ... --profile apps up -d --build)
+#   scripts/stack.sh up      (pulls ghcr.io images, or builds with --build)
 # Profile "translation": chi livekit + pipeline, cho dev-up.sh --translation.
 # Profile "minio": S3 tuong thich (tuy chon).
 name: warptalk
@@ -100,7 +100,7 @@ services:
   # .env is shared with the cargo workflow, so every localhost URL is overridden with a service name.
   migrator:
     profiles: ["apps"]
-    image: warptalk-migrator:dev
+    image: ${WARPTALK_REGISTRY:-ghcr.io/huynhthaitu124}/warptalk-migrator:${WARPTALK_TAG:-latest}
     build: &rust-build
       context: ../..
       dockerfile: deploy/docker/Dockerfile.rust
@@ -118,7 +118,7 @@ services:
 
   api:
     profiles: ["apps"]
-    image: warptalk-api:dev
+    image: ${WARPTALK_REGISTRY:-ghcr.io/huynhthaitu124}/warptalk-api:${WARPTALK_TAG:-latest}
     build: { <<: *rust-build, target: api }
     restart: unless-stopped
     env_file: .env
@@ -137,7 +137,7 @@ services:
 
   worker:
     profiles: ["apps"]
-    image: warptalk-worker:dev
+    image: ${WARPTALK_REGISTRY:-ghcr.io/huynhthaitu124}/warptalk-worker:${WARPTALK_TAG:-latest}
     build: { <<: *rust-build, target: worker }
     restart: unless-stopped
     env_file: .env
@@ -151,7 +151,7 @@ services:
 
   web:
     profiles: ["apps"]
-    image: warptalk-web:dev
+    image: ${WARPTALK_REGISTRY:-ghcr.io/huynhthaitu124}/warptalk-web:${WARPTALK_TAG:-latest}
     build: { context: ../.., dockerfile: deploy/docker/Dockerfile.web }
     restart: unless-stopped
     environment:
@@ -164,7 +164,7 @@ services:
   # livekit.yaml advertises node_ip 127.0.0.1: media only works on that loopback.
   pipeline:
     profiles: ["apps", "translation"]
-    image: warptalk-pipeline:dev
+    image: ${WARPTALK_REGISTRY:-ghcr.io/huynhthaitu124}/warptalk-pipeline:${WARPTALK_TAG:-latest}
     build: { <<: *rust-build, target: pipeline }
     restart: unless-stopped
     network_mode: "service:livekit"

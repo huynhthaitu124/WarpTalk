@@ -1,9 +1,11 @@
-# Build and push images to GHCR: ghcr.io/<owner>/warptalk-{api,worker,migrator,web}
-#   - push to main      -> tags: main, sha-<short>, latest
-#   - tag v1.2.3        -> tags: 1.2.3, 1.2, sha-<short>
+# Build and push multi-arch images (linux/amd64 + linux/arm64) to GHCR:
+#   ghcr.io/<owner>/warptalk-{api,worker,migrator,pipeline,web}
+#   - push to main      -> tags: latest, main, sha-<short>
+#   - tag v1.2.3        -> tags: 1.2.3, sha-<short>
 #   - pull_request      -> build only (validates the Dockerfiles), nothing is pushed
-# Optional pipeline image (translation, disabled by ADR 0001) is not built here; see docs/DEPLOY.md.
-# Actions are pinned to full version tags; SHA pinning is a follow-up.
+# Each arch builds natively on its own runner (Rust under QEMU would take hours), pushes
+# <tag>-<arch>, then the merge job joins them into one multi-arch tag. scripts/stack.sh pulls these.
+# Packages stay private: testers log in with a read:packages token (scripts/stack.sh asks for GHCR_TOKEN).
 name: Docker
 
 on:
@@ -30,10 +32,10 @@ permissions:
   contents: read
 
 jobs:
-  image:
-    name: ${{ matrix.image }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
+  build:
+    name: build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
     permissions:
       contents: read
       packages: write
@@ -41,61 +43,121 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - image: warptalk-api
-            dockerfile: deploy/docker/Dockerfile.rust
-            target: api
-          - image: warptalk-worker
-            dockerfile: deploy/docker/Dockerfile.rust
-            target: worker
-          - image: warptalk-migrator
-            dockerfile: deploy/docker/Dockerfile.rust
-            target: migrator
-          - image: warptalk-web
-            dockerfile: deploy/docker/Dockerfile.web
-            target: runtime
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      PUSH: ${{ github.event_name != 'pull_request' }}
     steps:
       - uses: actions/checkout@v4.2.2
 
       # GHCR requires lowercase repository paths; github.repository_owner can be mixed case.
-      - name: Compute image name
+      - name: Compute names
         id: name
         env:
           OWNER: ${{ github.repository_owner }}
-          IMAGE: ${{ matrix.image }}
-        run: echo "image=ghcr.io/${OWNER,,}/${IMAGE}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "reg=ghcr.io/${OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::7}-${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3.10.0
 
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
+        if: env.PUSH == 'true'
         uses: docker/login-action@v3.4.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Image metadata (tags, OCI labels)
-        id: meta
-        uses: docker/metadata-action@v5.7.0
-        with:
-          images: ${{ steps.name.outputs.image }}
-          tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,format=short
-            type=raw,value=latest,enable={{is_default_branch}}
-          labels: |
-            org.opencontainers.image.title=${{ matrix.image }}
-
-      - name: Build and push
+      # All Rust targets share one builder stage (WITH_PIPELINE=1 compiles api, worker, migrator and
+      # pipeline together), so the first build fills the builder's cache and the rest only package.
+      - name: api
         uses: docker/build-push-action@v6.18.0
         with:
           context: .
-          file: ${{ matrix.dockerfile }}
-          target: ${{ matrix.target }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.image }}
-          cache-to: type=gha,scope=${{ matrix.image }},mode=max
+          file: deploy/docker/Dockerfile.rust
+          target: api
+          build-args: WITH_PIPELINE=1
+          platforms: linux/${{ matrix.arch }}
+          push: ${{ env.PUSH }}
+          tags: ${{ steps.name.outputs.reg }}/warptalk-api:${{ steps.name.outputs.tag }}
+          cache-from: type=gha,scope=rust-${{ matrix.arch }}
+          cache-to: type=gha,scope=rust-${{ matrix.arch }},mode=max
+      - name: worker
+        uses: docker/build-push-action@v6.18.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.rust
+          target: worker
+          build-args: WITH_PIPELINE=1
+          platforms: linux/${{ matrix.arch }}
+          push: ${{ env.PUSH }}
+          tags: ${{ steps.name.outputs.reg }}/warptalk-worker:${{ steps.name.outputs.tag }}
+          cache-from: type=gha,scope=rust-${{ matrix.arch }}
+      - name: migrator
+        uses: docker/build-push-action@v6.18.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.rust
+          target: migrator
+          build-args: WITH_PIPELINE=1
+          platforms: linux/${{ matrix.arch }}
+          push: ${{ env.PUSH }}
+          tags: ${{ steps.name.outputs.reg }}/warptalk-migrator:${{ steps.name.outputs.tag }}
+          cache-from: type=gha,scope=rust-${{ matrix.arch }}
+      - name: pipeline
+        uses: docker/build-push-action@v6.18.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.rust
+          target: pipeline
+          build-args: WITH_PIPELINE=1
+          platforms: linux/${{ matrix.arch }}
+          push: ${{ env.PUSH }}
+          tags: ${{ steps.name.outputs.reg }}/warptalk-pipeline:${{ steps.name.outputs.tag }}
+          cache-from: type=gha,scope=rust-${{ matrix.arch }}
+      - name: web
+        uses: docker/build-push-action@v6.18.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile.web
+          target: runtime
+          platforms: linux/${{ matrix.arch }}
+          push: ${{ env.PUSH }}
+          tags: ${{ steps.name.outputs.reg }}/warptalk-web:${{ steps.name.outputs.tag }}
+          cache-from: type=gha,scope=web-${{ matrix.arch }}
+          cache-to: type=gha,scope=web-${{ matrix.arch }},mode=max
+
+  merge:
+    name: multi-arch tags
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3.10.0
+      - uses: docker/login-action@v3.4.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join amd64 + arm64
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          reg="ghcr.io/${OWNER,,}"; sha="sha-${GITHUB_SHA::7}"
+          tags=("$sha")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tags+=("${GITHUB_REF_NAME#v}");
+          elif [ "$GITHUB_REF_NAME" = main ]; then tags+=(main latest); fi
+          for img in api worker migrator pipeline web; do
+            args=()
+            for t in "${tags[@]}"; do args+=(-t "$reg/warptalk-$img:$t"); done
+            docker buildx imagetools create "${args[@]}" \
+              "$reg/warptalk-$img:$sha-amd64" "$reg/warptalk-$img:$sha-arm64"
+            echo "warptalk-$img -> ${tags[*]}"
+          done
