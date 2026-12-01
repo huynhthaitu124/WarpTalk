@@ -202,8 +202,8 @@ impl MeetingService {
     }
 
     /// Spec: 11 §3.1 `bridge-token` (publish-only seat). Room must be EXTERNAL_BRIDGE (409
-    /// `NOT_BRIDGE_ROOM`); caller must be the current non-stale capturer, or the host while the
-    /// room has no capturer (403 `NOT_CAPTURER`).
+    /// `NOT_BRIDGE_ROOM`); caller must hold the capturer lease (stale or not), or be the host while
+    /// the room has no capturer (403 `NOT_CAPTURER`).
     pub async fn bridge_token(&self, user: UserId, room: RoomId) -> AppResult<JoinGrant> {
         let info = self.room_info(room).await?;
         if is_ended_status(&info.status) {
@@ -220,7 +220,6 @@ impl MeetingService {
         })?;
         if !is_bridge_audio_owner(
             bridge.capturer_user_id.map(|u| u.as_uuid()),
-            bridge.capturer_stale,
             info.host_id.as_uuid(),
             user.as_uuid(),
         ) {

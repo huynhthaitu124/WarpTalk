@@ -39,8 +39,6 @@ pub struct BridgeInfo {
     /// `google_meet | zoom | teams`.
     pub provider: String,
     pub capturer_user_id: Option<UserId>,
-    /// The capturer lease (or its audio) is stale.
-    pub capturer_stale: bool,
 }
 
 #[async_trait]

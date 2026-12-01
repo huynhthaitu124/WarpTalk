@@ -160,7 +160,6 @@ impl RoomDirectory for RoomDirectoryAdapter {
         Ok(self.0.bridge_info(room).await?.map(|b| BridgeInfo {
             provider: b.provider,
             capturer_user_id: b.capturer_user_id,
-            capturer_stale: b.capturer_stale,
         }))
     }
 }

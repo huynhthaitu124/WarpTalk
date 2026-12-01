@@ -288,6 +288,7 @@ const CAPTURE_HINT: Record<string, string> = {
   UNAVAILABLE: 'The server cannot reach LiveKit. Run: cd ~/WarpTalk && bash scripts/stack.sh up, then bash scripts/stack.sh doctor (it prints the cause).',
   AUTH_EXPIRED: 'Sign out and sign in again.',
   LEASE_LOST: 'Another device took over this meeting. Press play to take it back.',
+  NOT_CAPTURER: 'Another device or account holds this meeting\'s capture. Press play to take it over; if it repeats, update the server (cd ~/WarpTalk && git pull && bash scripts/stack.sh up), then run: bash scripts/stack.sh doctor',
   CAPTURE_FAILED: 'Press play to retry; if it repeats, run: bash scripts/stack.sh doctor',
   INTERNAL: 'Press play to retry; if it repeats, run: bash scripts/stack.sh doctor',
 };

@@ -224,6 +224,14 @@ doctor() {
     if [ -n "$fails" ]; then
       warn "WarpTalk.app bao loi capture trong 2 gio qua (gui cac dong nay cho dev):"
       printf '%s\n' "$fails" | sed 's/^/     /' >&2
+      # 403 NOT_CAPTURER: the API refused the stand-in token. Servers before the fix locked the capturer
+      # out of its own meeting once a failed capture had reported "no audio" for 45 s (lease stale).
+      if printf '%s' "$fails" | grep -qF NOT_CAPTURER; then
+        warn "NOT_CAPTURER = server khong cho may nay phat audio cuoc hop (403). Cach sua:"
+        warn "  1) cap nhat server: cd ~/WarpTalk && git pull && bash scripts/stack.sh up  (ban cu khoa capturer sau 1 lan capture loi)"
+        warn "  2) trong cuoc hop bam play (app tu 'take over' roi thu lai 1 lan)"
+        warn "  3) neu van loi: tat capture o may/tai khoan khac dang mo cung cuoc hop, hoac ket thuc cuoc hop va tao cuoc moi"
+      fi
     fi
   fi
   if [ "$bad" = 0 ]; then say "doctor: tat ca dich vu OK, OpenAI key hop le"; else warn "doctor: co loi o tren, pill se khong nghe/dich duoc cho toi khi sua"; fi

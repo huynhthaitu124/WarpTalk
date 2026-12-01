@@ -1070,6 +1070,75 @@ async fn bridge_silent_audio_makes_lease_stale_despite_heartbeats() {
     assert_eq!(v["capturerUserId"], u[1].to_string());
 }
 
+/// Regression (tester 0.2.10, 403 NOT_CAPTURER loop): a capture that fails reports "no audio" in its
+/// heartbeats until the lease is stale. Claiming again (or taking over from itself) is the capturer
+/// restarting capture, so it must renew the audio grace window too, not only `lease_at`.
+#[tokio::test]
+async fn bridge_reclaim_by_capturer_clears_silent_stale_lease() {
+    let clock = Arc::new(FixedClock::new(
+        chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap(),
+    ));
+    let Some(c) = ctx_with(clock.clone()).await else {
+        return;
+    };
+    let (ws, u) = members(&c, 2);
+    let code = meet_code();
+    let (st, v) = c
+        .call(Method::POST, CLAIM, u[0], Some(claim_body(ws, &code)))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let room = v["id"].as_str().unwrap().to_owned();
+    let hb = bridge_uri(&room, "capturer/heartbeat");
+    let take = bridge_uri(&room, "capturer/takeover");
+    let q = c.module.queries();
+    let stale = || async {
+        q.bridge_info(rid(&room))
+            .await
+            .unwrap()
+            .unwrap()
+            .capturer_stale
+    };
+    let go_silent_stale = || async {
+        for _ in 0..4 {
+            advance(&clock, 15);
+            let (st, v) = c
+                .call(
+                    Method::POST,
+                    &hb,
+                    u[0],
+                    Some(json!({"audioFlowing": false})),
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+    };
+
+    go_silent_stale().await;
+    assert!(
+        stale().await,
+        "silent heartbeats past the window make the lease stale"
+    );
+    let (st, v) = c
+        .call(Method::POST, CLAIM, u[0], Some(claim_body(ws, &code)))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["id"], room.as_str());
+    assert_eq!(v["bridgeRole"], "capturer", "{v}");
+    assert!(
+        !stale().await,
+        "re-claim by the capturer renews the audio window"
+    );
+
+    go_silent_stale().await;
+    assert!(stale().await);
+    let (st, v) = c.call(Method::POST, &take, u[0], None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert!(
+        !stale().await,
+        "takeover from itself renews the audio window"
+    );
+}
+
 #[tokio::test]
 async fn bridge_audio_mode_locks_while_translation_runs() {
     let Some(c) = ctx().await else { return };

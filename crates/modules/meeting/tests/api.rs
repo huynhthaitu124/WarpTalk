@@ -259,11 +259,10 @@ async fn join_gate() {
     assert_eq!(body["code"], "INVALID_STATE");
 }
 
-fn bridge(provider: &str, capturer: Option<UserId>, stale: bool) -> BridgeInfo {
+fn bridge(provider: &str, capturer: Option<UserId>) -> BridgeInfo {
     BridgeInfo {
         provider: provider.into(),
         capturer_user_id: capturer,
-        capturer_stale: stale,
     }
 }
 
@@ -288,7 +287,7 @@ async fn bridge_token_is_capturer_only_and_publish_only() {
     let (room, host) = c.room("IN_PROGRESS");
     let (capturer, other) = (UserId::new(), UserId::new());
     c.dir
-        .set_bridge(room, bridge("google_meet", Some(capturer), false));
+        .set_bridge(room, bridge("google_meet", Some(capturer)));
     assert_eq!(
         c.post(&format!("/meetings/{room}/join"), host).await.0,
         StatusCode::OK
@@ -314,21 +313,18 @@ async fn bridge_token_is_capturer_only_and_publish_only() {
     let meta: Value = serde_json::from_str(claims.metadata.as_deref().unwrap()).unwrap();
     assert_eq!(meta["provider"], "google_meet");
 
-    // a stale capturer loses the right
-    c.dir
-        .set_bridge(room, bridge("google_meet", Some(capturer), true));
+    // Regression (tester 0.2.10, 403 NOT_CAPTURER every 200 ms): a lease that went stale because
+    // the last capture never produced audio must not lock its own holder out of restarting.
+    // (The room module's `is_stale` is what lets *others* take over; the port no longer carries it.)
     let (st, body) = c.post(&uri, capturer).await;
-    assert_eq!(
-        (st, body["code"].as_str().unwrap()),
-        (StatusCode::FORBIDDEN, "NOT_CAPTURER")
-    );
+    assert_eq!(st, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
 async fn bridge_token_falls_back_to_host_without_capturer() {
     let Some(c) = ctx().await else { return };
     let (room, host) = c.room("IN_PROGRESS");
-    c.dir.set_bridge(room, bridge("zoom", None, false));
+    c.dir.set_bridge(room, bridge("zoom", None));
     assert_eq!(
         c.post(&format!("/meetings/{room}/join"), host).await.0,
         StatusCode::OK

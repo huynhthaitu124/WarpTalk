@@ -602,9 +602,13 @@ async fn assign_capturer(
     Ok(())
 }
 
+/// The current capturer claims again or takes over from itself: it is (re)starting capture, so
+/// renew the lease AND the audio grace window. Renewing only `lease_at` left a capturer whose last
+/// capture failed (heartbeats reporting no audio) stale, so it could never restart.
 async fn refresh_lease(conn: &mut PgConnection, room: RoomId, now: DateTime<Utc>) -> AppResult<()> {
     sqlx::query(
-        "UPDATE translation_room.translation_rooms SET bridge_capturer_lease_at = $2 WHERE id = $1",
+        "UPDATE translation_room.translation_rooms SET bridge_capturer_lease_at = $2, \
+         bridge_audio_flowing = true, bridge_last_audio_at = $2 WHERE id = $1",
     )
     .bind(room.as_uuid())
     .bind(now)

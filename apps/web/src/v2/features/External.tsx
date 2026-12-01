@@ -37,6 +37,9 @@ const LIVE = ['IN_PROGRESS', 'PAUSED'];
 const TERMINAL = ['ENDED', 'CANCELLED', 'EXPIRED', 'FAILED'];
 /** Grace between "the call looks over" and ending the meeting: time to say it is not. */
 const END_COUNTDOWN_MS = 10_000;
+/** Auto-start runs once per room in this window, across remounts of the page. */
+const AUTO_START_BACKOFF_MS = 30_000;
+const autoStartAt = new Map<string, number>();
 const BROWSER_RE = /chrome|safari|firefox|edge|brave|arc|opera|vivaldi|browser/i;
 
 /** The running audio app that most likely plays this provider's call (Teams app, a browser for Meet, else any audible app). */
@@ -210,13 +213,21 @@ export function ExternalPage() {
       if (bridge && bridge.audioMode !== mode) await audioMode.mutateAsync(mode);
       const accessToken = await freshAccessToken();
       if (!accessToken) throw Object.assign(new Error('Your session expired. Sign in again.'), { code: 'AUTH_EXPIRED' });
-      const st = await native.startExternalCapture({
+      const startNative = () => native.startExternalCapture({
         appBundleId: useApp,
         roomId: r.id,
         mode,
         accessToken,
         heartbeatIntervalSeconds: claimInfo?.heartbeatIntervalSeconds,
         ...(mode === 'voice' ? { listenLanguage: listen, dubOutputDeviceUid: dubDevice || undefined } : {}),
+      });
+      // 403 NOT_CAPTURER does not fix itself (the cached room may say we hold the seat while the server disagrees):
+      // take the seat once (allowed for the holder, the host, or over a stale lease) and retry once. Never loop.
+      const st = await startNative().catch(async (e: unknown) => {
+        if (nativeErrorCode(e) !== 'NOT_CAPTURER') throw e;
+        await takeover.mutateAsync();
+        dismissError('NOT_CAPTURER');
+        return startNative();
       });
       apply(st);
       setHasRun(true);
@@ -459,6 +470,11 @@ export function ExternalPage() {
     if (!auto || !native || !r || autoStarted.current || !canCapture || roomTerminal || running || busy) return;
     const app = pickAppFor(apps, parsed.ok ? parsed.provider : undefined);
     if (!app) return; // the app list refreshes every few seconds; try again then
+    // The ref resets when this page remounts (feature gate / workspace reload); the module-level stamp does not, so a
+    // failing start is not re-fired every few hundred ms (seen as a NOT_CAPTURER log flood in 0.2.10).
+    const last = autoStartAt.get(r.id) ?? 0;
+    if (Date.now() - last < AUTO_START_BACKOFF_MS) return;
+    autoStartAt.set(r.id, Date.now());
     autoStarted.current = true;
     setAppId(app.bundleId);
     void startCapture(app.bundleId);
@@ -556,6 +572,8 @@ export function ExternalPage() {
         return { hint: 'The selected app is not running. Open it, then refresh the list.', actions: [act('apps', 'Refresh apps', () => { dismissError(e.code); void refreshApps(); })] };
       case 'ALREADY_RUNNING':
         return { hint: 'A capture is already running in the desktop app.', actions: [act('sync', 'Sync status', () => { dismissError(e.code); void native?.captureStatus().then(apply); })] };
+      case 'NOT_CAPTURER':
+        return { hint: 'The server says another device or account holds the capturer seat of this meeting. Take it over if this machine should capture.', actions: [act('takeover', 'Take over and start', () => { dismissError(e.code); void takeover.mutateAsync().then(() => startCapture()).catch((x) => setActionError({ code: errCode(x), message: errMsg(x) })); })] };
       case 'LEASE_LOST':
         return { hint: 'Another machine took over the capturer role. Use "Take over capture" if this is the machine that should listen.', actions: [act('room', 'Refresh room', () => { dismissError(e.code); void room.refetch(); })] };
       case 'AUTH_EXPIRED':

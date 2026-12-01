@@ -8,16 +8,17 @@ pub const STATUS_FINISHED: &str = "FINISHED";
 /// speaker id from the LiveKit identity).
 pub const BRIDGE_IDENTITY: &str = "00000000-0000-0000-0000-00000000b21d";
 
-/// Who may mint the stand-in token: the current non-stale capturer, or the host when the room
-/// has no capturer yet.
+/// Who may mint the stand-in token: the user holding the capturer lease, or the host when the
+/// room has no capturer yet. A stale lease does not lock its own holder out: staleness only lets
+/// *others* take over. (It used to: a capture that failed once reported "no audio", the lease went
+/// stale, and every restart was refused with `NOT_CAPTURER`, so audio could never flow again.)
 pub fn is_bridge_audio_owner(
     capturer: Option<uuid::Uuid>,
-    capturer_stale: bool,
     host: uuid::Uuid,
     caller: uuid::Uuid,
 ) -> bool {
     match capturer {
-        Some(c) => c == caller && !capturer_stale,
+        Some(c) => c == caller,
         None => host == caller,
     }
 }
@@ -149,11 +150,10 @@ mod tests {
     #[test]
     fn bridge_owner() {
         let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
-        assert!(is_bridge_audio_owner(Some(a), false, b, a));
-        assert!(!is_bridge_audio_owner(Some(a), true, b, a));
-        assert!(!is_bridge_audio_owner(Some(a), false, b, b));
-        assert!(is_bridge_audio_owner(None, false, b, b));
-        assert!(!is_bridge_audio_owner(None, false, b, a));
+        assert!(is_bridge_audio_owner(Some(a), b, a));
+        assert!(!is_bridge_audio_owner(Some(a), b, b));
+        assert!(is_bridge_audio_owner(None, b, b));
+        assert!(!is_bridge_audio_owner(None, b, a));
     }
 
     #[test]
