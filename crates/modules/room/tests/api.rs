@@ -898,8 +898,13 @@ async fn bridge_heartbeat_keeps_lease() {
 
 /// A claimed room whose app never heartbeated (backend unreachable, stack booting) survives the
 /// 10 min idle sweep; one that heartbeated and then went silent does not.
+/// The idle sweep ends every stale bridge room in the shared test database, so tests that
+/// need their own bridge room to stay live while they run hold this lock.
+static SWEEP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn idle_sweep_spares_never_captured_rooms() {
+    let _sweep = SWEEP_LOCK.lock().await;
     let Some((c, clock, _ws, u, never)) = clocked_bridge().await else {
         return;
     };
@@ -1508,6 +1513,7 @@ async fn bridge_viewer_listener_gets_routes_in_live_room() {
 
 #[tokio::test]
 async fn startup_replan_restores_routes_of_live_rooms() {
+    let _sweep = SWEEP_LOCK.lock().await;
     let Some(c) = ctx().await else { return };
     let (ws, u) = members(&c, 1);
     let code = meet_code();
