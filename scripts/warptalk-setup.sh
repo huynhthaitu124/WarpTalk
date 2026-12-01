@@ -14,6 +14,23 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31mLOI:\033[0m %s\n' "$*" >&2; exit 1; }
 OS="$(uname -s)"
 
+# Preflight: fail here with a clear message instead of 30 minutes into the build / at the pill.
+if [ "$OS" = Darwin ]; then
+  ver="$(sw_vers -productVersion 2>/dev/null || echo 0)"
+  maj="${ver%%.*}"; min="$(printf '%s' "$ver" | cut -d. -f2)"; min="${min:-0}"; case "$min" in *[!0-9]*|'') min=0 ;; esac
+  # System-audio capture (Core Audio process tap) needs macOS 14.2+; the app will not launch below it.
+  if [ "${maj:-0}" -lt 14 ] 2>/dev/null || { [ "$maj" = 14 ] && [ "$min" -lt 2 ]; }; then
+    die "WarpTalk can macOS 14.2 tro len (may nay: $ver). Cap nhat macOS trong System Settings > General > Software Update."
+  fi
+  say "macOS $ver, $(uname -m)"
+fi
+free_gb="$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print int($4/1048576)}')"
+if [ -n "$free_gb" ]; then
+  # Docker images + Rust build cache take ~20 GB on the first run.
+  [ "$free_gb" -ge 8 ] || die "chi con ${free_gb} GB trong o dia: can it nhat 20 GB cho lan build dau. Don bot roi chay lai."
+  [ "$free_gb" -ge 20 ] || warn "chi con ${free_gb} GB trong: lan build dau can ~20 GB, co the loi 'no space left on device'"
+fi
+
 command -v git >/dev/null || die "can git (macOS: xcode-select --install, Windows: https://git-scm.com/download/win)"
 command -v docker >/dev/null || die "can Docker Desktop: https://www.docker.com/products/docker-desktop/ (cai xong mo no 1 lan roi chay lai)"
 if ! docker info >/dev/null 2>&1; then
@@ -102,4 +119,14 @@ if [ "$OS" = Darwin ]; then
 else
   say "Windows: chua co app desktop, dung ban web: http://localhost:3000"
 fi
-say "xong. Chay lai file nay bat cu luc nao de cap nhat."
+cat <<'MSG'
+
+==> XONG. Cach dung:
+  1. Mo WarpTalk.app (Applications). Dang nhap: demo-host@example.com (mat khau in o tren), hoac tai khoan cua ban.
+  2. Khi macOS hoi, bam Allow cho: Microphone, System Audio Recording, Screen Recording (neu hoi), Automation.
+     Neu lo bam Deny: System Settings > Privacy & Security > muc tuong ung > bat WarpTalk, roi mo lai app.
+  3. Vao cuoc hop (Google Meet...) > pill tren dinh man hinh > Start WarpTalk. Noi thu 1 cau: transcript hien trong vai giay.
+  Pill im lang / khong dich: cd ~/WarpTalk && bash scripts/stack.sh doctor   (no chi ra dich vu/key bi loi)
+  Docker Desktop phai dang chay moi khi dung WarpTalk. Chay lai file nay bat cu luc nao de cap nhat.
+MSG
+if [ "$OS" = Darwin ] && [ -d /Applications/WarpTalk.app ]; then open -a WarpTalk || true; fi

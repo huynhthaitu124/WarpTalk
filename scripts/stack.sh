@@ -138,6 +138,28 @@ seed_demo() {
 # Post-start check of everything the pill needs, so a tester sees the broken piece instead of a
 # silent pill: every app container running (not restart-looping), the web UI and LiveKit answering,
 # and the OpenAI key accepted (only the HTTP status is checked; the key is never printed or put on argv).
+# A valid key is not enough: the project may not be allowed the models WarpTalk uses (404), or the
+# account may have no credit (only a real call shows insufficient_quota). Sets bad=1 in doctor.
+openai_usable() {
+  local key="$1" base="$2" m code
+  for m in "$(env_get OPENAI_STT_MODEL | grep . || echo gpt-live-transcribe)" gpt-5.4-nano gpt-4.1 gpt-4o-mini; do
+    code="$(printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -s -o /dev/null -w '%{http_code}' -m 10 -K - "$base/models/$m" || true)"
+    case "$code" in
+      200) ;;
+      403|404) warn "key khong dung duoc model $m (HTTP $code): vao platform.openai.com/settings > Limits, cho phep model nay (hoac verify organization)"; bad=1 ;;
+      *) warn "khong kiem tra duoc model $m (HTTP $code)" ;;
+    esac
+  done
+  # One 1-token completion (~0.00001 USD) to catch an empty balance before the tester opens the pill.
+  code="$(printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$key" \
+    | curl -s -o /dev/null -w '%{http_code}' -m 20 -K - -d '{"model":"gpt-4o-mini","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}' "$base/chat/completions" || true)"
+  case "$code" in
+    200) ;;
+    429) warn "OpenAI tra 429 khi goi thu: tai khoan het credit/quota. Nap tai platform.openai.com/settings/organization/billing"; bad=1 ;;
+    *) warn "goi thu OpenAI tra HTTP $code" ;;
+  esac
+}
+
 doctor() {
   local bad=0 svc id st restarts code key base
   for svc in postgres redis qdrant livekit api worker web pipeline; do
@@ -154,6 +176,9 @@ doctor() {
   code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://localhost:$(env_get WEB_PORT)/" || true)"
   case "$code" in 2*|3*) ;; *) warn "web http://localhost:$(env_get WEB_PORT) tra $code"; bad=1 ;; esac
   curl -s -o /dev/null -m 5 "http://localhost:7880/" || { warn "LiveKit localhost:7880 khong tra loi"; bad=1; }
+  curl -fs -o /dev/null -m 5 "http://localhost:$(env_get API_PORT)/health" || { warn "API http://localhost:$(env_get API_PORT)/health khong tra loi: xem log: scripts/stack.sh logs api"; bad=1; }
+  # The macOS app defaults to http://localhost:8090; another port needs the app's Settings > Backend URL changed too.
+  [ "$(env_get API_PORT)" = 8090 ] || warn "API_PORT=$(env_get API_PORT) (khong phai 8090): mo WarpTalk.app > Settings, doi Backend URL thanh http://localhost:$(env_get API_PORT)"
   key="$(env_get OPENAI_API_KEY)"
   if [ -z "$key" ]; then
     warn "OPENAI_API_KEY trong: pill/WarpBot se KHONG co transcript. Chay lai scripts/warptalk-setup.sh de nhap key."
@@ -162,7 +187,7 @@ doctor() {
     base="$(env_get OPENAI_BASE_URL | grep . || echo https://api.openai.com/v1)"
     code="$(printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -s -o /dev/null -w '%{http_code}' -m 10 -K - "${base%/}/models" || true)"
     case "$code" in
-      200) ;;
+      200) [ "$base" = https://api.openai.com/v1 ] && openai_usable "$key" "$base" || true ;;
       401) warn "OpenAI tu choi key (401): sai/het han. Sua OPENAI_API_KEY trong $ENV_FILE roi: scripts/stack.sh up"; bad=1 ;;
       429) warn "OpenAI tra 429: het quota/credit. Nap them tai platform.openai.com/settings/billing"; bad=1 ;;
       000) warn "khong ket noi duoc ${base%/} (mang/proxy?)"; bad=1 ;;
