@@ -32,6 +32,8 @@ pub enum Rejection {
     /// Two unrelated scripts in one short turn ("それ kiểu sách", "| 특"): a decoder that
     /// switched language mid-noise, never real speech.
     MixedScripts,
+    /// The prompt's code-switch seed read back as if it had been said (prompt echo on noise).
+    PromptEcho,
 }
 
 /// Checks a final transcript against the turn it came from. `speech_ms == None` (unknown)
@@ -44,6 +46,29 @@ pub fn check(text: &str, speech_ms: Option<u32>, declared: Option<&str>) -> Resu
 /// (`heard`: the meeting's languages so far). With no declared language (auto-detect) a short turn
 /// must be in English, one of the meeting's languages, or a script we cannot tell apart; anything else is the model guessing a
 /// language for noise ("ค่ะ", "특").
+/// Lower-case words without punctuation, for comparing a transcript with a seed.
+fn seed_words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// Six or more consecutive words of a code-switch seed: the model repeating its prompt. Real
+/// speech sharing a phrase or two with the seed ("check log đi") stays.
+fn echoes_seed(text: &str) -> bool {
+    const MIN_RUN: usize = 6;
+    let t = seed_words(text);
+    if t.len() < MIN_RUN {
+        return false;
+    }
+    crate::context::CODE_SWITCH_SEEDS.iter().any(|seed| {
+        let s = seed_words(seed);
+        t.windows(MIN_RUN)
+            .any(|w| s.windows(MIN_RUN).any(|x| x == w))
+    })
+}
+
 pub fn check_with(
     text: &str,
     speech_ms: Option<u32>,
@@ -52,6 +77,9 @@ pub fn check_with(
 ) -> Result<(), Rejection> {
     if mixed_scripts(text) {
         return Err(Rejection::MixedScripts);
+    }
+    if echoes_seed(text) {
+        return Err(Rejection::PromptEcho);
     }
     let Some(ms) = speech_ms else { return Ok(()) };
     let syllables = syllables(text) as f32;
@@ -282,5 +310,26 @@ mod tests {
         assert_eq!(syllables("make time"), 2);
         assert_eq!(syllables("tiếng Việt"), 2);
         assert_eq!(syllables("会議です"), 4);
+    }
+
+    #[test]
+    fn prompt_seed_echo_is_dropped_but_shared_phrases_stay() {
+        let seed = crate::context::CODE_SWITCH_SEEDS[0];
+        assert_eq!(
+            check(seed, Some(8_000), Some("vi")),
+            Err(Rejection::PromptEcho)
+        );
+        assert_eq!(
+            check("Mình join meeting rồi, anh check log", None, Some("vi")),
+            Err(Rejection::PromptEcho)
+        );
+        assert!(
+            check(
+                "Tôi join meeting rồi, check log đi.",
+                Some(2_500),
+                Some("vi")
+            )
+            .is_ok()
+        );
     }
 }

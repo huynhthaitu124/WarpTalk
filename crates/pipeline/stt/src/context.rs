@@ -95,8 +95,35 @@ pub fn languages_line(languages: &[String]) -> String {
         return String::new();
     }
     let names: Vec<&str> = languages.iter().map(|l| language_name(l)).collect();
-    format!("This meeting is in {}.", names.join(", "))
+    let mut line = format!("This meeting is in {}.", names.join(", "));
+    // A meeting declared in one non-English language still borrows English terms ("meeting",
+    // "check log"). Named only as that language, the model renders them phonetically
+    // ("mít tin", "chắc lock"), so say they stay English and, where we have one, seed it with
+    // a sentence of that language that does exactly this.
+    if languages.iter().any(|l| l != "en") {
+        line.push_str(" English words are written in English.");
+        if let Some(seed) = languages.iter().find_map(|l| code_switch_seed(l)) {
+            line.push('\n');
+            line.push_str(seed);
+        }
+    }
+    line
 }
+
+/// A short sentence in `code` with embedded English terms, the way people in that language
+/// speak at work. Whisper-family models read the prompt as preceding speech and copy its style.
+pub(crate) fn code_switch_seed(code: &str) -> Option<&'static str> {
+    match code {
+        "vi" => Some(VI_SEED),
+        _ => None,
+    }
+}
+
+/// Every seed [`code_switch_seed`] can put in a prompt (the guard drops a transcript echoing one).
+pub(crate) const CODE_SWITCH_SEEDS: &[&str] = &[VI_SEED];
+
+const VI_SEED: &str =
+    "Mình join meeting rồi, anh check log, review code rồi deploy lên server giúp em nhé.";
 
 fn language_name(code: &str) -> &str {
     match code {
@@ -218,7 +245,17 @@ mod tests {
         assert_eq!(languages_line(&[]), "");
         assert_eq!(
             languages_line(&["vi".into(), "en".into(), "ja".into()]),
-            "This meeting is in Vietnamese, English, Japanese."
+            "This meeting is in Vietnamese, English, Japanese. English words are written in \
+             English.\nMình join meeting rồi, anh check log, review code rồi deploy lên server \
+             giúp em nhé."
+        );
+        assert_eq!(
+            languages_line(&["en".into()]),
+            "This meeting is in English."
+        );
+        assert_eq!(
+            languages_line(&["ja".into()]),
+            "This meeting is in Japanese. English words are written in English."
         );
         let mut c = RollingContext::default();
         let v = c.version();
