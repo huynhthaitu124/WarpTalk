@@ -195,6 +195,16 @@ doctor() {
     esac
   fi
   unset key
+  # The app logs every capture failure ("[WarpTalk] ... failed: CODE message"): show the recent ones, so a
+  # "Capture error" on the tester's Mac has a reason to report.
+  if [ "$(uname -s)" = Darwin ]; then
+    local fails
+    fails="$(/usr/bin/log show --last 2h --style compact --predicate 'process == "WarpTalk" AND eventMessage CONTAINS "[WarpTalk]" AND eventMessage CONTAINS "failed"' 2>/dev/null | grep -F '[WarpTalk]' | tail -n 5 || true)"
+    if [ -n "$fails" ]; then
+      warn "WarpTalk.app bao loi capture trong 2 gio qua (gui cac dong nay cho dev):"
+      printf '%s\n' "$fails" | sed 's/^/     /' >&2
+    fi
+  fi
   if [ "$bad" = 0 ]; then say "doctor: tat ca dich vu OK, OpenAI key hop le"; else warn "doctor: co loi o tren, pill se khong nghe/dich duoc cho toi khi sua"; fi
   return "$bad"
 }

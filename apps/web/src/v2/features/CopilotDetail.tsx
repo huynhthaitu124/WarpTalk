@@ -27,7 +27,7 @@ const base = (code?: string) => code?.split('-')[0]?.toLowerCase();
  * on the right. Light theme while mounted; the pill window keeps its own.
  */
 export function CopilotDetail({
-  room, lines, translationLang, connection, captureState, ended, suggestions, followUps, ask, onAsk, onAskStop, onShowCopilot, onEnd, ending,
+  room, lines, translationLang, connection, captureState, captureError, ended, suggestions, followUps, ask, onAsk, onAskStop, onShowCopilot, onEnd, ending,
   micOn, onCommand,
 }: {
   room: Room;
@@ -36,6 +36,7 @@ export function CopilotDetail({
   connection: ConnectionLabel;
   captureState: string;
   /** Latest native capture error (message + code), shown under the title. */
+  captureError?: { code?: string; message: string };
   /** Capture stopped because the call is gone: show "Meeting ended", not an error. */
   ended?: boolean;
   suggestions: { id: string; content: string; actions?: { label: string; prompt: string }[] }[];
@@ -65,7 +66,7 @@ export function CopilotDetail({
       <AppSidebar room={room} running={running} />
       <div className="flex min-w-0 flex-1 flex-col">
         <MeetingHeader
-          room={room} captureState={captureState} ended={ended} connection={connection} running={running} micOn={micOn}
+          room={room} captureState={captureState} captureError={captureError} ended={ended} connection={connection} running={running} micOn={micOn}
           translationLang={translationLang} onCommand={onCommand} onShowCopilot={onShowCopilot} onEnd={onEnd} ending={ending}
         />
         <div className="flex min-h-0 flex-1">
@@ -216,9 +217,9 @@ function MeetingInfo({ room, provider, translationLang }: { room: Room; provider
 }
 
 function MeetingHeader({
-  room, captureState, ended, connection, running, micOn, translationLang, onCommand, onShowCopilot, onEnd, ending,
+  room, captureState, captureError, ended, connection, running, micOn, translationLang, onCommand, onShowCopilot, onEnd, ending,
 }: {
-  room: Room; captureState: string; ended?: boolean; connection: ConnectionLabel; running: boolean; micOn: boolean; translationLang?: string;
+  room: Room; captureState: string; captureError?: { code?: string; message: string }; ended?: boolean; connection: ConnectionLabel; running: boolean; micOn: boolean; translationLang?: string;
   onCommand: (command: string, value?: string) => void; onShowCopilot: () => void; onEnd: () => void; ending: boolean;
 }) {
   const providerKey = room.bridge?.provider as keyof typeof PROVIDER_LABEL | undefined;
@@ -267,9 +268,28 @@ function MeetingHeader({
         <Button variant="secondary" onClick={onEnd} disabled={ending} className="!text-danger-text">End</Button>
       </div>
       <MeetingInfo room={room} provider={provider} translationLang={translationLang} />
+      {captureState === 'error' && !ended && (
+        <p role="alert" data-testid="capture-error" data-code={captureError?.code} className="basis-full rounded-md bg-danger-soft px-3 py-2 text-[13px] text-danger-text">
+          {captureError
+            ? <>{captureError.message}{captureError.code && CAPTURE_HINT[captureError.code] ? ` ${CAPTURE_HINT[captureError.code]}` : ''} {captureError.code ? <span className="font-mono opacity-70">({captureError.code})</span> : null}</>
+            : 'Capture stopped with an error. Press play to retry; if it repeats, run: bash scripts/stack.sh doctor'}
+        </p>
+      )}
     </header>
   );
 }
+
+/** What the tester can do about each native capture error (the native message says what failed). */
+const CAPTURE_HINT: Record<string, string> = {
+  PERMISSION_DENIED: 'Open System Settings > Privacy & Security, allow WarpTalk under Microphone, System Audio Recording and Screen Recording, then reopen WarpTalk.',
+  NO_AUDIO_PROCESS: 'Join the call in the meeting app (audio must be playing), then press play.',
+  APP_NOT_RUNNING: 'Open the meeting app, then press play.',
+  BACKEND_UNREACHABLE: 'Start Docker Desktop and run: bash scripts/stack.sh up',
+  AUTH_EXPIRED: 'Sign out and sign in again.',
+  LEASE_LOST: 'Another device took over this meeting. Press play to take it back.',
+  CAPTURE_FAILED: 'Press play to retry; if it repeats, run: bash scripts/stack.sh doctor',
+  INTERNAL: 'Press play to retry; if it repeats, run: bash scripts/stack.sh doctor',
+};
 
 function useElapsed(start: Date | null) {
   const [now, setNow] = useState(() => Date.now());

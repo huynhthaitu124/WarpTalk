@@ -190,6 +190,7 @@ final class CopilotSessionController: ObservableObject {
             lastError = (e.code, e.message)
             await teardown()
             setState(.error)
+            NSLog("[WarpTalk] copilot start failed: %@ %@", e.code, e.message)   // read by scripts/stack.sh doctor
             emit("copilot.error", ["channel": NSNull(), "code": e.code, "message": e.message, "fatal": true])
             throw e
         }
@@ -236,6 +237,7 @@ final class CopilotSessionController: ObservableObject {
             setOthers(.waiting)
             if lastOthersErrorCode != e.code {       // do not spam the web app on every retry
                 lastOthersErrorCode = e.code
+                NSLog("[WarpTalk] meeting audio capture failed: %@ %@", e.code, e.message)
                 emit("copilot.error", ["channel": "others", "code": e.code, "message": e.message, "fatal": false])
             }
             return false

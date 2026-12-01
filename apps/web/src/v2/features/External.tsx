@@ -616,6 +616,7 @@ export function ExternalPage() {
             translationLang={listen}
             connection={connection}
             captureState={live.status.state}
+            captureError={live.errors[0] ?? live.status.error ?? actionError ?? undefined}
             ended={roomTerminal}
             suggestions={suggestionStream.items.map((x) => ({ id: x.suggestionId, content: x.content, actions: agentActions(x.actions) }))}
             followUps={followUps.data ?? []}

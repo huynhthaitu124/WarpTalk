@@ -243,6 +243,7 @@ final class NativeCaptureController {
             publisher.push(buf)
         }
         src.onError = { [weak self] err in
+            NSLog("[WarpTalk] capture stream failed: %@", err.localizedDescription)
             Task { @MainActor in
                 self?.emit("error", ["code": "CAPTURE_FAILED", "message": err.localizedDescription, "fatal": false])
             }
