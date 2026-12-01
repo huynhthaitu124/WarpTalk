@@ -1405,13 +1405,41 @@ impl RoomRepo for PgRoomRepo {
                 "participant is no longer in this room",
             ));
         }
-        let langs = room_languages(&rec.source_language, &rec.target_languages);
+        let mut langs = room_languages(&rec.source_language, &rec.target_languages);
         let speak = input
             .speak_language
             .unwrap_or_else(|| p.speak_language.clone());
         let listen = input
             .listen_language
             .unwrap_or_else(|| p.listen_language.clone());
+        // The host switching their reading language (the pill's picker) to one the room does not
+        // have yet adds it as a target: a pill-claimed room starts with the first reading
+        // language only. "auto" is never a target (it is not an MT language).
+        if rec.effective_host() == input.user {
+            let mut targets = rec.target_languages.clone();
+            for l in [&listen, &speak] {
+                if !langs.contains(l)
+                    && l.as_str() != LISTEN_ONLY
+                    && l != "auto"
+                    && domain::valid_language(l)
+                {
+                    targets.push(l.clone());
+                    langs.push(l.clone());
+                }
+            }
+            if targets.len() != rec.target_languages.len() {
+                sqlx::query(
+                    "UPDATE translation_room.translation_rooms \
+                     SET target_languages = $2, updated_at = $3 WHERE id = $1",
+                )
+                .bind(input.room.as_uuid())
+                .bind(serde_json::json!(targets))
+                .bind(input.now)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+            }
+        }
         if !(langs.contains(&speak) || speak == LISTEN_ONLY) || !langs.contains(&listen) {
             return Err(AppError::validation(
                 "LANGUAGE_NOT_IN_ROOM",
@@ -1582,7 +1610,47 @@ impl RoomRepo for PgRoomRepo {
 
         if let Some(id) = existing {
             let id = RoomId::from(id);
-            let rec = lock_room(&mut tx, id).await?;
+            let mut rec = lock_room(&mut tx, id).await?;
+            // The host claiming again with another far-side language (e.g. "Vietnamese only" after
+            // an auto-detect start) re-pins the room. Without this the meeting keeps the first
+            // claim's source until it ends, and a Vietnamese-only call stays on auto-detect.
+            let repinned =
+                rec.effective_host() == new.creator && rec.source_language != new.source_language;
+            if repinned {
+                // Keep earlier targets: other listeners may read in them.
+                let mut targets = rec.target_languages.clone();
+                for t in &new.target_languages {
+                    if !targets.contains(t) {
+                        targets.push(t.clone());
+                    }
+                }
+                sqlx::query(
+                    "UPDATE translation_room.translation_rooms \
+                     SET source_language = $2, target_languages = $3, updated_at = $4 \
+                     WHERE id = $1",
+                )
+                .bind(id.as_uuid())
+                .bind(&new.source_language)
+                .bind(serde_json::json!(targets))
+                .bind(new.now)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                // The stand-in speaks (and is dubbed in) the far side's language.
+                sqlx::query(
+                    "UPDATE translation_room.translation_room_participants \
+                     SET speak_language = $3, listen_language = $3, updated_at = $4 \
+                     WHERE translation_room_id = $1 AND user_id = $2",
+                )
+                .bind(id.as_uuid())
+                .bind(STAND_IN_USER_ID)
+                .bind(&new.source_language)
+                .bind(new.now)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                rec = lock_room(&mut tx, id).await?;
+            }
             let lease = &bridge_of(&rec)?.lease;
             let is_capturer = match lease.user_id {
                 None => {
@@ -1603,7 +1671,22 @@ impl RoomRepo for PgRoomRepo {
                 new.listen_language.as_deref(),
                 new.now,
             )
-            .await?;
+            .await?
+                || repinned;
+            if repinned && new.listen_language.is_some() {
+                // As on a fresh claim: the host's mic speaks their caption language.
+                sqlx::query(
+                    "UPDATE translation_room.translation_room_participants \
+                     SET speak_language = listen_language, updated_at = $3 \
+                     WHERE translation_room_id = $1 AND user_id = $2",
+                )
+                .bind(id.as_uuid())
+                .bind(new.creator.as_uuid())
+                .bind(new.now)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+            }
             let mut snapshot = None;
             if changed && rec.status == RoomStatus::InProgress {
                 self.reconcile_routes(&mut tx, id, new.now).await?;

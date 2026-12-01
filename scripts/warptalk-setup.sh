@@ -46,15 +46,31 @@ setenv() { # $1 name, $2 value: replace or append, value never printed
 
 # The tester's own OpenAI key (transcripts, translation, suggestions are billed to it). Asked once;
 # later runs keep the saved one. Typed input is hidden.
+# HTTP status of GET /models with key $1 (never on argv: the header goes to curl on stdin).
+key_status() { printf 'header = "Authorization: Bearer %s"\n' "$1" | curl -s -o /dev/null -w '%{http_code}' -m 10 -K - https://api.openai.com/v1/models || true; }
 key="${OPENAI_API_KEY:-}"
-if [ -z "$key" ] && [ -z "$(env_get OPENAI_API_KEY)" ]; then
-  if [ -r /dev/tty ]; then
+saved="$(env_get OPENAI_API_KEY)"
+# A saved key that OpenAI now rejects (revoked, typo) is asked again instead of failing silently later.
+if [ -z "$key" ] && [ -n "$saved" ] && [ "$(key_status "$saved")" = 401 ]; then
+  warn "OpenAI key da luu bi tu choi (401): nhap key moi"; saved=""
+fi
+if [ -z "$key" ] && [ -z "$saved" ] && [ -r /dev/tty ]; then
+  for _ in 1 2 3; do
     printf 'Nhap OpenAI API key cua ban (sk-..., lay tai https://platform.openai.com/api-keys; Enter de bo qua): ' >/dev/tty
     IFS= read -rs key </dev/tty || key=""
     printf '\n' >/dev/tty
-  fi
-  [ -n "$key" ] || warn "chua co OpenAI key: WarpBot/pill se KHONG co transcript/goi y. Chay lai script de nhap."
+    key="$(printf '%s' "$key" | tr -d '[:space:]')"
+    [ -n "$key" ] || break
+    case "$(key_status "$key")" in
+      200) say "OpenAI key hop le"; break ;;
+      401) warn "OpenAI tu choi key nay (401): kiem tra lai (copy thieu ky tu?)"; key="" ;;
+      429) warn "key dung nhung tai khoan het quota/credit (429): nap tai platform.openai.com/settings/billing"; break ;;
+      *) warn "khong kiem tra duoc key (mang?): van luu"; break ;;
+    esac
+  done
 fi
+unset saved
+[ -n "$key" ] || [ -n "$(env_get OPENAI_API_KEY)" ] || warn "chua co OpenAI key: WarpBot/pill se KHONG co transcript/goi y. Chay lai script de nhap."
 key="$(printf '%s' "$key" | tr -d '[:space:]')"
 if [ -n "$key" ]; then
   case "$key" in sk-*) ;; *) warn "key khong bat dau bang sk-: van luu, kiem tra lai neu khong co transcript" ;; esac

@@ -491,9 +491,12 @@ export function ExternalPage() {
       case 'listen':
         if (!value) break;
         setListen(value);
-        // The picker is the language the user READS. What they speak is detected ('auto'): people
-        // often read English but speak Vietnamese, and an English hint garbles Vietnamese speech.
-        if (roomId) void updateLangs.mutateAsync({ speakLanguage: 'auto', listenLanguage: value }).then(() => setActionError(null)).catch((e) => setActionError({ code: errCode(e), message: errMsg(e) }));
+        // The picker is the language the user READS. In an auto-detect room what they speak is
+        // detected ('auto'): people often read English but speak Vietnamese, and an English hint
+        // garbles Vietnamese speech. A pinned (single-language) room has no 'auto' seat: the mic
+        // speaks the caption language, as on a fresh claim. The server adds a new reading
+        // language to the room's targets for the host.
+        if (roomId) void updateLangs.mutateAsync({ speakLanguage: !r || r.sourceLanguage === 'auto' ? 'auto' : value, listenLanguage: value }).then(() => setActionError(null)).catch((e) => setActionError({ code: errCode(e), message: errMsg(e) }));
         break;
       case 'far': if (value) setFar(value); break;
       case 'mic': setMicOn(value === 'on'); break;

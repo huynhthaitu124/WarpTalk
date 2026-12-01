@@ -456,6 +456,7 @@ const SYNTHETIC: Array<[string, RegExp, (client: AxiosInstance, m: RegExpExecArr
   ["get", /^\/transcripts\/by-room\/([^/]+)\/pause-windows$/, async () => []],
   ["get", /^\/translation-rooms\/([^/]+)\/sessions$/, async () => []],
   ["get", /^\/transcripts\/by-room\/([^/]+)$/, async (client, m) => {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars -- drop segments from the summary
     const { segments: _s, ...t } = await rustTranscript(client, m[1]);
     return { ...t, updatedAt: t.finalizedAt ?? t.createdAt, timelineAnchorAt: null };
   }],

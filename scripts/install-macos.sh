@@ -29,10 +29,24 @@ fi
 
 pkill -x WarpTalk 2>/dev/null || true
 DEST="/Applications/WarpTalk.app"
+cdhash() { codesign -dvvv "$1" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}' || true; }
+OLD_HASH=""; [ -d "$DEST" ] && OLD_HASH="$(cdhash "$DEST")"
 SUDO=""; [ -w /Applications ] || SUDO="sudo"
 $SUDO rm -rf "$DEST"
 $SUDO ditto "$APP_SRC" "$DEST"
 $SUDO xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+
+# Ad-hoc signing ties every macOS permission grant to this exact build's hash. After an update the
+# old grants still show as ON in System Settings but no longer apply, so capture silently gets no
+# audio and the pill never hears the meeting. Clear them so macOS asks again on first use.
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$DEST/Contents/Info.plist" 2>/dev/null || true)"
+NEW_HASH="$(cdhash "$DEST")"
+if [ -n "$BUNDLE_ID" ] && [ "$OLD_HASH" != "$NEW_HASH" ]; then
+  for svc in Microphone AudioCapture ScreenCapture AppleEvents; do
+    tccutil reset "$svc" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  done
+  echo "Permissions reset for the new build: macOS will ask again for Microphone / System Audio Recording when you start WarpTalk."
+fi
 
 echo "Installed $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$DEST/Contents/Info.plist") to $DEST"
 open "$DEST"

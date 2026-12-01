@@ -394,7 +394,11 @@ async fn full_room_flow() {
     let (snap, _) = c.cached_routes(&room).await;
     assert_eq!(
         route_pairs(&snap, &parts),
-        vec![s("alice", "host", "en", "vi")]
+        // Same-language pairs get a passthrough route (transcript, no MT/TTS).
+        vec![
+            s("alice", "host", "en", "vi"),
+            s("host", "alice", "vi", "vi")
+        ]
     );
     // alice back to en: route recreated (PENDING)
     c.call(
@@ -1265,6 +1269,98 @@ async fn bridge_claim_host_speaks_caption_language_so_mic_is_routed() {
 }
 
 #[tokio::test]
+async fn bridge_reclaim_by_host_repins_far_side_language() {
+    let Some(c) = ctx().await else { return };
+    let (ws, u) = members(&c, 1);
+    let code = meet_code();
+    let mut body = claim_body(ws, &code);
+    body["sourceLanguage"] = json!("auto");
+    body["targetLanguages"] = json!(["vi"]);
+    body["listenLanguage"] = json!("vi");
+    let (st, v) = c.call(Method::POST, CLAIM, u[0], Some(body.clone())).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let room = v["id"].as_str().unwrap().to_owned();
+
+    // The host now says the meeting is Vietnamese only.
+    body["sourceLanguage"] = json!("vi");
+    let (st, v) = c.call(Method::POST, CLAIM, u[0], Some(body)).await;
+    assert!(st.is_success(), "{st} {v}");
+    assert_eq!(v["id"], room.as_str(), "same meeting reuses the room");
+    assert_eq!(v["sourceLanguage"], "vi", "{v}");
+
+    let (_, v) = c
+        .call(
+            Method::GET,
+            &format!("/translation-rooms/{room}/participants"),
+            u[0],
+            None,
+        )
+        .await;
+    let ps = participants_of(&v);
+    let stand_in = ps
+        .iter()
+        .find(|p| p["displayName"] == "External Meeting")
+        .unwrap();
+    assert_eq!(stand_in["speakLanguage"], "vi");
+    let host = ps.iter().find(|p| p["userId"] == u[0].to_string()).unwrap();
+    assert_eq!(host["speakLanguage"], "vi");
+    assert_eq!(host["listenLanguage"], "vi");
+}
+
+#[tokio::test]
+async fn host_reading_language_change_adds_room_target() {
+    let Some(c) = ctx().await else { return };
+    let (ws, u) = members(&c, 2);
+    let code = meet_code();
+    let mut body = claim_body(ws, &code);
+    body["sourceLanguage"] = json!("vi");
+    body["targetLanguages"] = json!(["vi"]);
+    body["listenLanguage"] = json!("vi");
+    let (st, v) = c.call(Method::POST, CLAIM, u[0], Some(body)).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let room = v["id"].as_str().unwrap().to_owned();
+    let uri = format!("/translation-rooms/{room}/participants/me/languages");
+
+    // The pill's picker in a pinned room: speak = read = en, new to the room.
+    let (st, v) = c
+        .call(
+            Method::PUT,
+            &uri,
+            u[0],
+            Some(json!({"speakLanguage": "en", "listenLanguage": "en"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, v) = c
+        .call(
+            Method::GET,
+            &format!("/translation-rooms/{room}"),
+            u[0],
+            None,
+        )
+        .await;
+    assert_eq!(v["sourceLanguage"], "vi", "{v}");
+    assert!(
+        v["targetLanguages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "en"),
+        "{v}"
+    );
+    // "auto" is never added as a target.
+    let (st, _) = c
+        .call(
+            Method::PUT,
+            &uri,
+            u[0],
+            Some(json!({"speakLanguage": "auto"})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn bridge_claim_joins_viewer_as_connected_listener() {
     let Some(c) = ctx().await else { return };
     let (ws, u) = members(&c, 4);
@@ -1727,7 +1823,11 @@ async fn participant_language_update_reconciles_routes() {
     let (snap, _) = c.cached_routes(&room).await;
     assert_eq!(
         route_pairs(&snap, &parts),
-        vec![s("alice", "host", "en", "vi")]
+        // Same-language pairs get a passthrough route (transcript, no MT/TTS).
+        vec![
+            s("alice", "host", "en", "vi"),
+            s("host", "alice", "vi", "vi")
+        ]
     );
 
     // alice goes listen-only: no routes at all
@@ -1742,7 +1842,11 @@ async fn participant_language_update_reconciles_routes() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["speakLanguage"], "none");
     let (snap, _) = c.cached_routes(&room).await;
-    assert!(snap["routes"].as_array().unwrap().is_empty());
+    // Nothing is routed from alice any more; only the host's passthrough to her remains.
+    assert_eq!(
+        route_pairs(&snap, &parts),
+        vec![s("host", "alice", "vi", "vi")]
+    );
 
     // validation: language outside the room, empty body, listen cannot be none
     for bad in [

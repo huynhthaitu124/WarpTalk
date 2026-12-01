@@ -7,6 +7,7 @@
 #   scripts/stack.sh down     # stop (data volumes are kept)
 #   scripts/stack.sh logs [service...]
 #   scripts/stack.sh status
+#   scripts/stack.sh doctor   # check every service + the OpenAI key (also runs after "up")
 #
 # Ports on the host (change in deploy/docker/.env): API 8090, web 3000, LiveKit 7880/7881 + UDP 50000-50100,
 # Postgres 5432, Redis 6379, Qdrant 6333/6334. The macOS app talks to http://localhost:8090 by default.
@@ -134,6 +135,45 @@ seed_demo() {
   rm -f "$log"
 }
 
+# Post-start check of everything the pill needs, so a tester sees the broken piece instead of a
+# silent pill: every app container running (not restart-looping), the web UI and LiveKit answering,
+# and the OpenAI key accepted (only the HTTP status is checked; the key is never printed or put on argv).
+doctor() {
+  local bad=0 svc id st restarts code key base
+  for svc in postgres redis qdrant livekit api worker web pipeline; do
+    id="$(compose ps -a -q "$svc" 2>/dev/null | head -n1 || true)"
+    if [ -z "$id" ]; then warn "$svc: chua tao container"; bad=1; continue; fi
+    st="$(docker inspect -f '{{.State.Status}}' "$id" 2>/dev/null || echo unknown)"
+    restarts="$(docker inspect -f '{{.RestartCount}}' "$id" 2>/dev/null || echo 0)"
+    if [ "$st" != running ] || [ "${restarts:-0}" -gt 2 ]; then
+      warn "$svc: $st (khoi dong lai $restarts lan). Log cuoi:"
+      compose logs --no-color --tail=15 "$svc" 2>&1 | sed 's/^/     /' >&2 || true
+      bad=1
+    fi
+  done
+  code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://localhost:$(env_get WEB_PORT)/" || true)"
+  case "$code" in 2*|3*) ;; *) warn "web http://localhost:$(env_get WEB_PORT) tra $code"; bad=1 ;; esac
+  curl -s -o /dev/null -m 5 "http://localhost:7880/" || { warn "LiveKit localhost:7880 khong tra loi"; bad=1; }
+  key="$(env_get OPENAI_API_KEY)"
+  if [ -z "$key" ]; then
+    warn "OPENAI_API_KEY trong: pill/WarpBot se KHONG co transcript. Chay lai scripts/warptalk-setup.sh de nhap key."
+    bad=1
+  elif [ "${DOCTOR_SKIP_OPENAI:-}" != 1 ]; then
+    base="$(env_get OPENAI_BASE_URL | grep . || echo https://api.openai.com/v1)"
+    code="$(printf 'header = "Authorization: Bearer %s"\n' "$key" | curl -s -o /dev/null -w '%{http_code}' -m 10 -K - "${base%/}/models" || true)"
+    case "$code" in
+      200) ;;
+      401) warn "OpenAI tu choi key (401): sai/het han. Sua OPENAI_API_KEY trong $ENV_FILE roi: scripts/stack.sh up"; bad=1 ;;
+      429) warn "OpenAI tra 429: het quota/credit. Nap them tai platform.openai.com/settings/billing"; bad=1 ;;
+      000) warn "khong ket noi duoc ${base%/} (mang/proxy?)"; bad=1 ;;
+      *) warn "OpenAI tra HTTP $code khi kiem tra key"; bad=1 ;;
+    esac
+  fi
+  unset key
+  if [ "$bad" = 0 ]; then say "doctor: tat ca dich vu OK, OpenAI key hop le"; else warn "doctor: co loi o tren, pill se khong nghe/dich duoc cho toi khi sua"; fi
+  return "$bad"
+}
+
 # Prebuilt multi-arch images from CI (ghcr.io, private): log in with a read-only token, then pull.
 # Returns 1 (=> build locally) when asked to build, when there is no token, or when the pull fails.
 APP_SERVICES="migrator api worker web pipeline"
@@ -173,6 +213,7 @@ case "$CMD" in
     wait_api
     DEMO_READY=0
     seed_demo
+    doctor || true
     cat <<EOF
 
 WarpTalk dang chay:
@@ -190,5 +231,6 @@ EOF
   down)   compose down "$@" ;;
   logs)   compose logs -f --tail=200 "$@" ;;
   status) compose ps ;;
+  doctor) prepare_env; doctor || exit 1 ;;
   *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

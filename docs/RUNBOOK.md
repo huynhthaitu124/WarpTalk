@@ -37,7 +37,10 @@ Không cần Rust/Node trên máy, chỉ Docker Desktop. Chạy postgres, redis,
 ```bash
 scripts/stack.sh up      # build tại máy (lần đầu 20-40 phút; pull GHCR chỉ khi .env có GHCR_TOKEN); tự tạo deploy/docker/.env, sinh JWT_SECRET/AI_KEYS_KEK, kiểm tra cổng
 scripts/stack.sh status  # / logs api pipeline / down
+scripts/stack.sh doctor  # kiểm tra mọi container (không crash/restart lặp), web, LiveKit, và OpenAI key (401 sai key, 429 hết credit); cũng tự chạy sau "up"
 ```
+
+**Pill không nghe/dịch được?** Chạy `scripts/stack.sh doctor` trước. Sau mỗi lần cài bản app mới, `install-macos.sh` reset quyền Microphone / System Audio Recording / Automation của WarpTalk (app ký ad-hoc nên quyền cũ không còn hiệu lực dù System Settings vẫn bật): macOS sẽ hỏi lại khi bắt đầu nghe, bấm Allow.
 
 Điền `OPENAI_API_KEY` trong `deploy/docker/.env` (thiếu thì WarpBot/pill không có transcript). API ở `http://localhost:8090` (đúng mặc định app macOS), web ở `http://localhost:3000`.
 

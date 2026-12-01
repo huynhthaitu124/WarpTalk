@@ -9,6 +9,7 @@ import { useClaimExternalMeetingRoom } from "@/hooks/use-translationRooms";
 import { useUserSettings } from "@/hooks/use-user-settings";
 import { languagesInScope, normalizeLanguageCode } from "@/lib/language/languages";
 import { browserLanguageSignals, likelyLanguages, type LanguageSignals } from "@/lib/language/likely-languages";
+import { rememberMeetingLanguages, storedMeetingLanguages } from "@/lib/language/meeting-languages-store";
 import { getErrorMessage } from "@/lib/api/errors";
 import { EXTERNAL_PROVIDER_LABEL, parseExternalMeetingLink } from "@/lib/meeting/external-meeting-link";
 import { useRouter } from "@/lib/next-shim/navigation";
@@ -29,27 +30,6 @@ import { getNative } from "@v2/lib/native";
 // One declared language (a Vietnamese-only meeting) pins STT to it instead: auto-detect on a
 // single-language call drifts into stray languages, and the listener gets a plain transcript.
 const AUTO_SOURCE = "auto";
-const STORAGE_KEY = "warptalk.addWarpBot.languages";
-
-function storedLanguages(): string[] | null {
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    return Array.isArray(parsed) && parsed.every((c) => typeof c === "string") && parsed.length
-      ? parsed
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function rememberLanguages(codes: string[]) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(codes));
-  } catch {
-    // Best effort: the picker still works, it just forgets the choice.
-  }
-}
 
 /**
  * "New meeting": paste a call link, WarpBot joins it. External Meeting is the only kind a room
@@ -105,7 +85,9 @@ export function AddWarpBotDialog() {
   // translation (routes follow listeners) but tell STT which languages to expect.
   const languages = useMemo(() => {
     const likely = likelyLanguages(nativeSignals ?? {}, browserLanguageSignals());
-    const base = picked ?? [...(storedLanguages() ?? [ownLanguage]), ...likely, "en"];
+    // The last confirmed set is used as is: merging likely languages and English back in would
+    // turn a remembered single-language (e.g. Vietnamese-only) meeting into auto-detect again.
+    const base = picked ?? storedMeetingLanguages() ?? [ownLanguage, ...likely, "en"];
     const valid = base.map((c) => normalizeLanguageCode(c)).filter((c) => offered.includes(c));
     return Array.from(new Set(valid.length ? valid : [ownLanguage]));
   }, [picked, ownLanguage, offered, nativeSignals]);
@@ -152,7 +134,7 @@ export function AddWarpBotDialog() {
         ? t("quick.titleWithProvider", { provider: EXTERNAL_PROVIDER_LABEL[parsed.provider] })
         : t("quick.titleDefault")
     } · ${when}`;
-    rememberLanguages(languages);
+    rememberMeetingLanguages(languages);
     if (botOn && botMeetUrl) {
       try {
         const bot = await inviteBot.mutateAsync({

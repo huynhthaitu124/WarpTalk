@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { hasClientSession } from '@/lib/auth/client-session';
 import { defaultReadingLanguage } from '@v2/lib/languages';
+import { farSideForStoredLanguages } from '@/lib/language/meeting-languages-store';
 import { getNative, type NativeEvent, type OverlayState } from '@v2/lib/native';
 
 /**
@@ -79,7 +80,8 @@ export function CallDetector() {
         dismiss(code); // back on the main UI after the meeting, the same call does not prompt again
         shown = null;
         const q = new URLSearchParams({
-          far: 'auto', listen: defaultReadingLanguage(), auto: '1',
+          // A remembered single-language meeting pins STT (auto-detect drifts on one-language calls).
+          far: farSideForStoredLanguages(), listen: defaultReadingLanguage(), auto: '1',
           link: `https://meet.google.com/${code}`, title: 'Google Meet',
         });
         void native.pushOverlayState?.({ ...promptState('Google Meet', code), prompt: undefined, status: 'connecting' }).catch(() => null);
