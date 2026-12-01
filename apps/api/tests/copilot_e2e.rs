@@ -523,15 +523,15 @@ async fn copilot_session_end_to_end() {
         "{b}"
     );
 
-    // The assistant's keys exist: ai_policy (fail-closed external LLM by default) and the host's
-    // reader language.
+    // The assistant's keys exist: ai_policy (external LLM allowed when the workspace never set
+    // `externalLlmAllowed`, see 4832fb2) and the host's reader language.
     let policy: Value = serde_json::from_str(
         &e.get_key(&format!("translationRoom:{id}:ai_policy"))
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(policy["allow_external_llm"], false);
+    assert_eq!(policy["allow_external_llm"], true);
     let signals = RedisRoomSignals::new(e.redis.clone());
     assert_eq!(signals.reader_languages(room).await, vec!["vi".to_owned()]);
 
