@@ -285,6 +285,7 @@ const CAPTURE_HINT: Record<string, string> = {
   NO_AUDIO_PROCESS: 'Join the call in the meeting app (audio must be playing), then press play.',
   APP_NOT_RUNNING: 'Open the meeting app, then press play.',
   BACKEND_UNREACHABLE: 'Start Docker Desktop and run: bash scripts/stack.sh up',
+  UNAVAILABLE: 'The server cannot reach LiveKit. Run: cd ~/WarpTalk && bash scripts/stack.sh up, then bash scripts/stack.sh doctor (it prints the cause).',
   AUTH_EXPIRED: 'Sign out and sign in again.',
   LEASE_LOST: 'Another device took over this meeting. Press play to take it back.',
   CAPTURE_FAILED: 'Press play to retry; if it repeats, run: bash scripts/stack.sh doctor',

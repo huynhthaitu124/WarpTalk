@@ -169,6 +169,8 @@ doctor() {
     restarts="$(docker inspect -f '{{.RestartCount}}' "$id" 2>/dev/null || echo 0)"
     if [ "$st" != running ] || [ "${restarts:-0}" -gt 2 ]; then
       warn "$svc: $st (khoi dong lai $restarts lan). Log cuoi:"
+      # A container that never started (e.g. "port is already allocated") has no logs, only State.Error.
+      docker inspect -f '{{.State.Error}}' "$id" 2>/dev/null | grep . | sed 's/^/     docker: /' >&2 || true
       compose logs --no-color --tail=15 "$svc" 2>&1 | sed 's/^/     /' >&2 || true
       bad=1
     fi
@@ -176,6 +178,25 @@ doctor() {
   code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://localhost:$(env_get WEB_PORT)/" || true)"
   case "$code" in 2*|3*) ;; *) warn "web http://localhost:$(env_get WEB_PORT) tra $code"; bad=1 ;; esac
   curl -s -o /dev/null -m 5 "http://localhost:7880/" || { warn "LiveKit localhost:7880 khong tra loi"; bad=1; }
+  # The API signs LiveKit tokens and calls LiveKit with LIVEKIT_API_KEY/SECRET; they must be a pair from
+  # livekit.yaml "keys:", otherwise every capture start fails with 503 "media server unavailable".
+  local lk_key lk_secret
+  lk_key="$(env_get LIVEKIT_API_KEY)"; lk_secret="$(env_get LIVEKIT_API_SECRET)"
+  if [ -z "$lk_key" ] || [ -z "$lk_secret" ]; then
+    warn "LIVEKIT_API_KEY/LIVEKIT_API_SECRET trong $ENV_FILE dang trong: dat lai devkey/secret (xem .env.example) roi: scripts/stack.sh up"; bad=1
+  elif ! grep -qxF "  $lk_key: $lk_secret" deploy/docker/livekit.yaml; then
+    warn "LIVEKIT_API_KEY/SECRET trong $ENV_FILE khong khop 'keys:' trong deploy/docker/livekit.yaml: sua lai roi: scripts/stack.sh up"; bad=1
+  fi
+  unset lk_secret
+  # Recent API -> LiveKit failures carry the real cause (DNS, connection refused, 401...).
+  local lk_fail
+  lk_fail="$(compose logs --no-color --since 2h api 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' | grep -F 'livekit call failed' | tail -n 3 || true)"
+  if [ -n "$lk_fail" ]; then
+    warn "API khong goi duoc LiveKit (pill bao 'media server unavailable'). Loi gan nhat:"
+    printf '%s\n' "$lk_fail" | cut -c1-400 | sed 's/^/     /' >&2
+    warn "  thu: scripts/stack.sh up  (khoi dong lai livekit + api); neu van loi gui cac dong tren cho dev"
+    bad=1
+  fi
   curl -fs -o /dev/null -m 5 "http://localhost:$(env_get API_PORT)/health" || { warn "API http://localhost:$(env_get API_PORT)/health khong tra loi: xem log: scripts/stack.sh logs api"; bad=1; }
   # The macOS app defaults to http://localhost:8090; another port needs the app's Settings > Backend URL changed too.
   [ "$(env_get API_PORT)" = 8090 ] || warn "API_PORT=$(env_get API_PORT) (khong phai 8090): mo WarpTalk.app > Settings, doi Backend URL thanh http://localhost:$(env_get API_PORT)"
