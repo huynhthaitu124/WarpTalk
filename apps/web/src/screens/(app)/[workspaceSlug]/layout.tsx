@@ -27,7 +27,10 @@ export default function WorkspaceSlugLayout({ children }: { children: React.Reac
   const selectWorkspace = useSelectWorkspace();
   const syncedWorkspaceIdRef = useRef<string | null>(null);
 
-  const { data: workspacesData, isLoading, isError } = useWorkspaces(1, 100);
+  const { data: workspacesData, isLoading, isError, isFetching, refetch } = useWorkspaces(1, 100);
+  // A cached list can predate the workspace being opened (just created, or joined in another tab).
+  // Re-ask once per slug before treating the slug as foreign and redirecting away.
+  const refetchedForSlugRef = useRef<string | null>(null);
   const targetWorkspace = workspaceSlug && workspacesData?.items
     ? workspacesData.items.find((w) => w.slug === workspaceSlug)
     : undefined;
@@ -77,6 +80,11 @@ export default function WorkspaceSlugLayout({ children }: { children: React.Reac
           }
         })();
       }
+    } else if (isFetching) {
+      return;
+    } else if (refetchedForSlugRef.current !== workspaceSlug) {
+      refetchedForSlugRef.current = workspaceSlug;
+      void refetch();
     } else {
       syncedWorkspaceIdRef.current = null;
       const currentSlug = useWorkspaceStore.getState().activeWorkspaceSlug;
@@ -92,6 +100,8 @@ export default function WorkspaceSlugLayout({ children }: { children: React.Reac
     targetWorkspace,
     isLoading,
     isError,
+    isFetching,
+    refetch,
     selectWorkspace,
     setActiveWorkspace,
     router,

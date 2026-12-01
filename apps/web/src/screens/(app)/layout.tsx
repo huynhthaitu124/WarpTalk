@@ -329,6 +329,9 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         void (async () => {
           try {
             const created = await createWorkspace.mutateAsync({ name: PERSONAL_WORKSPACE_NAME });
+            // The workspace route checks the slug against this list: land there only once the new
+            // workspace is in it, or it sees a stale empty list, bounces to /workspace and spins.
+            await refetchWorkspaces();
             const selection = await selectWorkspace.mutateAsync(created.id);
             applySelectedWorkspace(selection, setActiveWorkspace);
           } catch {
@@ -339,7 +342,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         router.replace("/workspace");
       }
     }
-  }, [activeWorkspaceId, workspacesData, workspacesLoading, isOnboardingRoute, isAdminRoute, isSystemAdmin, selectWorkspace, createWorkspace, setActiveWorkspace, router, mounted, isAuthenticated, currentUserId]);
+  }, [activeWorkspaceId, workspacesData, workspacesLoading, isOnboardingRoute, isAdminRoute, isSystemAdmin, selectWorkspace, createWorkspace, refetchWorkspaces, setActiveWorkspace, router, mounted, isAuthenticated, currentUserId]);
 
   // A hidden onboarding address (/workspace, /workspace/create, …) forwards to the workspace home
   // once there is a workspace to land in.
