@@ -10,6 +10,10 @@
 //! - and, after `n` consecutive declines, `min_new_words * backoff_factor^n` words arrived
 //!   (capped at `max_new_words`): the longer nothing is suggestion-worthy, the less often we ask.
 //!
+//! The backoff only batches short fragments: a segment that alone carries `min_new_words` passes
+//! it. The decide call judges the LATEST segment only, so a substantive sentence the backoff
+//! held back would never be judged at all (it is not "judged together" with later speech).
+//!
 //! A segment that asks the user for a response skips the gate (an `answer` is latency-critical).
 //! A positive decision or a published suggestion resets the backoff.
 
@@ -18,6 +22,8 @@ use super::config::DecideGateConfig;
 #[derive(Debug, Default, Clone)]
 pub struct DecideGate {
     words_since: u32,
+    /// Words of the latest observed segment.
+    latest_words: u32,
     last_decide_ms: Option<i64>,
     declines: u32,
 }
@@ -26,6 +32,7 @@ impl DecideGate {
     /// Counts the words of a segment that entered the window.
     pub fn observe(&mut self, words: u32) {
         self.words_since = self.words_since.saturating_add(words);
+        self.latest_words = words;
     }
 
     /// Whether a decide call is allowed now.
@@ -38,7 +45,8 @@ impl DecideGate {
         {
             return false;
         }
-        self.words_since >= self.required_words(cfg)
+        // A substantive segment on its own skips the backoff (see the module doc).
+        self.latest_words >= cfg.min_new_words || self.words_since >= self.required_words(cfg)
     }
 
     /// Words needed before the next (non-urgent) decide.
@@ -133,6 +141,24 @@ mod tests {
         assert_eq!(g.required_words(&c), 48);
         g.verdict(true);
         assert_eq!(g.required_words(&c), 8);
+    }
+
+    #[test]
+    fn a_substantive_segment_skips_the_backoff_but_not_the_interval() {
+        let mut g = DecideGate::default();
+        let c = cfg();
+        for _ in 0..4 {
+            g.verdict(false);
+        }
+        assert_eq!(g.required_words(&c), 48);
+        g.observe(7);
+        assert!(!g.allows(&c, 0, false), "short fragments still wait");
+        g.observe(8);
+        assert!(g.allows(&c, 0, false), "one 8-word sentence is judged");
+        g.decided(10_000);
+        g.observe(20);
+        assert!(!g.allows(&c, 12_000, false));
+        assert!(g.allows(&c, 14_000, false));
     }
 
     #[test]
