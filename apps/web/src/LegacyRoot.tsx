@@ -17,6 +17,7 @@ import { loadMessages } from "@/i18n/messages-loader";
 import type { Messages } from "@/i18n/message-fallback";
 import { Providers } from "@/screens/providers";
 import { routes } from "@/routes.generated";
+import { getNative } from "@/v2/lib/native";
 import { hasClientSession, landingPathForSession } from "@/lib/auth/client-session";
 import { CallDetector } from "@v2/features/CallDetector";
 import { isHiddenAdminPath } from "@/lib/feature-flags";
@@ -88,6 +89,8 @@ function RouteGate() {
   if (session && (under(AUTH_ROUTES, pathname) || pathname === "/" || pathname === "/dashboard" || isHiddenAdminPath(pathname))) {
     return <Navigate to={landingPathForSession()} replace />;
   }
+  // Desktop app: no marketing landing page, open on sign-in.
+  if (!session && pathname === "/" && getNative()) return <Navigate to="/login" replace />;
   if (!session && !under(PUBLIC_ROUTES, pathname)) {
     return <Navigate to={`/login?redirect=${encodeURIComponent(pathname + search)}`} replace />;
   }

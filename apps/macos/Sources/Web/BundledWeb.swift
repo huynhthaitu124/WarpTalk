@@ -125,18 +125,37 @@ enum APIProxy {
 final class WarpTalkSchemeHandler: NSObject, WKURLSchemeHandler {
     private let resolver: () -> BundledWebResolver?
     private let backendURL: () -> String
-    private let session: URLSession
+    /// Delegate-based so API responses are forwarded chunk by chunk: streamed endpoints (WarpBot ask, follow-up
+    /// suggestions, assistant chat) must reach the page as they arrive, not when the stream ends.
+    private var session: URLSession!
     /// Tasks WebKit has started and not stopped; main thread only.
     private var active = Set<ObjectIdentifier>()
     private var upstream: [ObjectIdentifier: URLSessionDataTask] = [:]
+    private struct Proxied {
+        let task: WKURLSchemeTask
+        let id: ObjectIdentifier
+        let url: URL
+        var responded = false
+    }
+    /// Keyed by `URLSessionTask.taskIdentifier`; main thread only.
+    private var proxied: [Int: Proxied] = [:]
 
     init(resolver: @escaping () -> BundledWebResolver? = { BundledWebResolver.bundledRoot().map { BundledWebResolver(root: $0) } },
          backendURL: @escaping () -> String,
-         session: URLSession = .shared) {
+         configuration: URLSessionConfiguration = .default) {
         self.resolver = resolver
         self.backendURL = backendURL
-        self.session = session
+        super.init()
+        let cfg = configuration
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.urlCache = nil
+        cfg.timeoutIntervalForRequest = 300   // idle time between bytes; long streams send keep-alives
+        let delegate = ProxyDelegate()
+        delegate.owner = self
+        session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: .main)
     }
+
+    deinit { session?.invalidateAndCancel() }
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let id = ObjectIdentifier(urlSchemeTask)
@@ -151,26 +170,8 @@ final class WarpTalkSchemeHandler: NSObject, WKURLSchemeHandler {
                 return finish(urlSchemeTask, id, status: 502, mime: "application/json",
                               body: APIProxy.unreachableBody(backendURL: backendURL(), error: nil))
             }
-            let task = session.dataTask(with: up) { [weak self] data, resp, err in
-                DispatchQueue.main.async {
-                    guard let self, self.active.contains(id) else { return }
-                    if let http = resp as? HTTPURLResponse, let data {
-                        // Same-origin from the page's point of view: pass status and headers through unchanged.
-                        let r = HTTPURLResponse(url: url, statusCode: http.statusCode, httpVersion: "HTTP/1.1",
-                                                headerFields: Self.safeHeaders(http.allHeaderFields)) ?? http
-                        urlSchemeTask.didReceive(r)
-                        urlSchemeTask.didReceive(data)
-                        urlSchemeTask.didFinish()
-                        self.active.remove(id)
-                    } else {
-                        // Backend down / wrong port: answer like the API would, so the page shows WHERE it tried
-                        // instead of a bare network error (testers saw "cannot connect" with no hint).
-                        self.finish(urlSchemeTask, id, status: 502, mime: "application/json",
-                                    body: APIProxy.unreachableBody(backendURL: self.backendURL(), error: err))
-                    }
-                    self.upstream[id] = nil
-                }
-            }
+            let task = session.dataTask(with: up)
+            proxied[task.taskIdentifier] = Proxied(task: urlSchemeTask, id: id, url: url)
             upstream[id] = task
             task.resume()
             return
@@ -194,6 +195,38 @@ final class WarpTalkSchemeHandler: NSObject, WKURLSchemeHandler {
         upstream[id]?.cancel()
         upstream[id] = nil
         active.remove(id)
+    }
+
+    // MARK: upstream callbacks (main queue, via ProxyDelegate)
+
+    fileprivate func upstreamResponse(_ dataTask: URLSessionDataTask, _ response: URLResponse) {
+        guard var p = proxied[dataTask.taskIdentifier], active.contains(p.id) else { return }
+        // Same-origin from the page's point of view: pass status and headers through unchanged.
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        let headers = (response as? HTTPURLResponse).map { Self.safeHeaders($0.allHeaderFields) } ?? [:]
+        guard let r = HTTPURLResponse(url: p.url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers) else { return }
+        p.task.didReceive(r)
+        p.responded = true
+        proxied[dataTask.taskIdentifier] = p
+    }
+
+    fileprivate func upstreamData(_ dataTask: URLSessionDataTask, _ data: Data) {
+        guard let p = proxied[dataTask.taskIdentifier], p.responded, active.contains(p.id) else { return }
+        p.task.didReceive(data)
+    }
+
+    fileprivate func upstreamDone(_ task: URLSessionTask, _ error: Error?) {
+        guard let p = proxied.removeValue(forKey: task.taskIdentifier) else { return }
+        upstream[p.id] = nil
+        guard active.contains(p.id) else { return }
+        if !p.responded {
+            // Backend down / wrong port: answer like the API would, so the page shows WHERE it tried
+            // instead of a bare network error (testers saw "cannot connect" with no hint).
+            return finish(p.task, p.id, status: 502, mime: "application/json",
+                          body: APIProxy.unreachableBody(backendURL: backendURL(), error: error))
+        }
+        if let error { p.task.didFailWithError(error) } else { p.task.didFinish() }
+        active.remove(p.id)
     }
 
     private func finish(_ task: WKURLSchemeTask, _ id: ObjectIdentifier, status: Int,
@@ -229,5 +262,24 @@ final class WarpTalkSchemeHandler: NSObject, WKURLSchemeHandler {
             data.append(buf, count: n)
         }
         return data
+    }
+}
+
+/// Forwards URLSession callbacks to the scheme handler without the session retaining it.
+private final class ProxyDelegate: NSObject, URLSessionDataDelegate {
+    weak var owner: WarpTalkSchemeHandler?
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        owner?.upstreamResponse(dataTask, response)
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        owner?.upstreamData(dataTask, data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        owner?.upstreamDone(task, error)
     }
 }

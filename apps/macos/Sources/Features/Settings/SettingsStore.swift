@@ -3,11 +3,21 @@ import Foundation
 /// Native preferences (UserDefaults). Minimal on purpose: the web app owns product settings.
 @MainActor
 final class SettingsStore: ObservableObject {
-    /// Next.js dev server (`apps/web`: `npm run dev`).
-    static let defaultWebURL = "http://localhost:3000"
+    /// Hosted backend that Release builds talk to (nginx serves `/api` and LiveKit `/rtc`; no web UI there).
+    static let hostedBackendURL = "https://warptalk.bigin.top"
+    /// Local stack: Next.js dev server / web container, and the API port of the Docker stack (deploy/docker) and dev-up.sh.
+    static let localWebURL = "http://localhost:3000"
+    static let localBackendURL = "http://localhost:8090"
+    #if DEBUG
+    static let defaultWebURL = localWebURL
+    static let defaultBackendURL = localBackendURL
+    #else
+    /// Release: the web export bundled in the app, proxying `/api` to the hosted backend. Testers need no Docker.
+    static let defaultWebURL = WebURLPlan.bundledURL
+    static let defaultBackendURL = hostedBackendURL
+    #endif
     /// Tried after the configured URL when it is unreachable (the previous Vite dev server).
     static let defaultWebFallbackURLs = ""
-    static let defaultBackendURL = "http://localhost:8090"      // API port of the Docker stack (deploy/docker) and dev-up.sh
     /// Earlier builds defaulted to :8080, which the Docker stack never served (and is often taken by other tools).
     private static let legacyBackendURL = "http://localhost:8080"
     static let defaultMeetingAppBundleId = "com.google.Chrome"
@@ -44,10 +54,19 @@ final class SettingsStore: ObservableObject {
         // to Next.js (port 3000). Always replace it, even if an earlier build already set the flag.
         if web == Self.legacyViteURL { web = Self.defaultWebURL; d.set(web, forKey: "webURL") }
         d.set(true, forKey: "webURLMigratedToNext")
-        webURL = web
         webFallbackURLs = d.string(forKey: "webFallbackURLs") ?? Self.defaultWebFallbackURLs
         var backend = d.string(forKey: "backendURL") ?? Self.defaultBackendURL
         if backend == Self.legacyBackendURL { backend = Self.defaultBackendURL; d.set(backend, forKey: "backendURL") }
+        #if !DEBUG
+        // Releases up to 0.2.10 targeted the local Docker stack. Move installs still on those defaults to the hosted
+        // backend once; a URL the user typed later (e.g. the local stack again) is kept.
+        if !d.bool(forKey: "hostedBackendMigrated") {
+            if web == Self.localWebURL { web = Self.defaultWebURL; d.set(web, forKey: "webURL") }
+            if backend == Self.localBackendURL { backend = Self.defaultBackendURL; d.set(backend, forKey: "backendURL") }
+            d.set(true, forKey: "hostedBackendMigrated")
+        }
+        #endif
+        webURL = web
         backendURL = backend
         activeWebURL = web
         dubOutputDeviceUID = d.string(forKey: "dubOutputDeviceUID") ?? ""
