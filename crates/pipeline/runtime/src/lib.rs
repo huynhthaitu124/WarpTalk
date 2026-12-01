@@ -36,6 +36,7 @@
 //! 32 ms frame for the energy VAD; a heavier model should expose a blocking-friendly `Vad`.
 
 mod config;
+mod dump;
 mod error;
 mod frame_queue;
 mod messages;

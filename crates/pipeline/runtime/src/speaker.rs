@@ -122,7 +122,12 @@ impl SpeakerPipeline {
             streamed: 0,
             stream_broken: false,
             usage: SttUsage::new(),
+            dump: None,
         };
+        worker.dump = crate::dump::AudioDump::open(
+            &worker.spec.room.to_string(),
+            &worker.spec.id.to_string(),
+        );
         if worker.cfg.eager_session_open {
             worker.slot = Slot::Opening(worker.open());
         }
@@ -448,6 +453,7 @@ struct Worker {
     streamed: usize,
     stream_broken: bool,
     usage: SttUsage,
+    dump: Option<crate::dump::AudioDump>,
 }
 
 /// Input sample rate of the speaker pipeline (16 kHz mono).
@@ -548,6 +554,12 @@ impl Worker {
         }
         let prob = self.vad.speech_prob(&af.frame.samples);
         let events = self.endpointer.push(&af.frame.samples, prob);
+        if let Some(d) = &mut self.dump {
+            d.frame(&af.frame.samples, prob);
+            for e in &events {
+                d.event(&describe(e));
+            }
+        }
         let at = af.arrived_at;
         if self.endpointer.is_speaking() || !events.is_empty() {
             self.ring.clear();
@@ -793,6 +805,9 @@ impl Worker {
         {
             warn!(room = %self.spec.room, speaker = %self.spec.id, "stt close timed out");
         }
+        if let Some(d) = self.dump.take() {
+            d.finish();
+        }
         let alive_s = self.usage.started.elapsed().as_secs_f64();
         let sent_s = self.usage.sent_s();
         info!(
@@ -810,6 +825,26 @@ impl Worker {
         if tokio::time::timeout(grace, &mut relay).await.is_err() {
             relay.abort();
         }
+    }
+}
+
+/// One-line endpoint event summary for the audio dump CSV.
+fn describe(e: &EndpointEvent) -> String {
+    match e {
+        EndpointEvent::SpeechStart { .. } => "speech_start".into(),
+        EndpointEvent::LiveFrame { .. } => "live".into(),
+        EndpointEvent::UtteranceEnd {
+            speech_ms,
+            total_ms,
+            reason,
+            ..
+        } => format!("end {reason:?} speech={speech_ms} total={total_ms}"),
+        EndpointEvent::Dropped {
+            reason,
+            speech_ms,
+            total_ms,
+            ..
+        } => format!("drop {reason:?} speech={speech_ms} total={total_ms}"),
     }
 }
 

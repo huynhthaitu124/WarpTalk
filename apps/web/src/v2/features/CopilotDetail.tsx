@@ -295,13 +295,17 @@ const CAPTURE_HINT: Record<string, string> = {
 
 function useElapsed(start: Date | null) {
   const [now, setNow] = useState(() => Date.now());
+  // Keyed on the timestamp, not the Date: callers pass a fresh Date every render, and the page
+  // re-renders several times a second while live, which used to reset the interval before it
+  // ever fired (the clock stuck at 00:00).
+  const startMs = start && !Number.isNaN(start.getTime()) ? start.getTime() : null;
   useEffect(() => {
-    if (!start) return;
+    if (startMs === null) return;
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
-  }, [start]);
-  if (!start) return '';
-  const s = Math.max(0, Math.floor((now - start.getTime()) / 1000));
+  }, [startMs]);
+  if (startMs === null) return '';
+  const s = Math.max(0, Math.floor((now - startMs) / 1000));
   const h = Math.floor(s / 3600);
   const mm = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
   const ss = String(s % 60).padStart(2, '0');

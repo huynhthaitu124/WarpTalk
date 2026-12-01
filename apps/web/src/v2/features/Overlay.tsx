@@ -36,7 +36,7 @@ export function OverlayPage() {
   const [state, setState] = useState<OverlayState>(readInitial);
   const [open, setOpen] = useState(false);
   const [closing, setClosing] = useState(false);
-  /** Pill is wide only while something new is happening (or on hover); compact when idle or when the card is open. */
+  /** Pill is wide only while something new is happening; compact when idle or when the card is open. Hover only bounces it. */
   const [active, setActive] = useState(false);
   const [hover, setHover] = useState(false);
   /**
@@ -159,7 +159,7 @@ export function OverlayPage() {
     openRef.current = next;
     clearTimeout(idleTimer.current);
     if (next) {
-      setPinned(active || hover);
+      setPinned(active);
       setExpanded(true);
       setOpen(true);
       setTimeout(() => { busy.current = false; }, 320);
@@ -191,7 +191,7 @@ export function OverlayPage() {
   const tips = state.suggestions.length + state.followUps.length;
   const last = state.lines[state.lines.length - 1];
   const prompt = state.prompt;
-  const wide = prompt ? true : pinned ?? (active || hover);
+  const wide = prompt ? true : pinned ?? active;
   /** Hide the whole overlay (X on pill or card); reset so the pill starts closed when it is shown again. */
   const hideOverlay = () => {
     openRef.current = false;
@@ -334,8 +334,13 @@ export function OverlayPage() {
       `}</style>
       {/* Pill: always visible at the top centre; click to open / close the card. */}
       <div ref={pillRef} onMouseEnter={hoverIn} onMouseLeave={hoverOut} onPointerDown={pillDrag.onPointerDown} onClickCapture={pillDrag.onClickCapture}
-        style={{ width: wide ? 412 : 208, transition: 'width 380ms cubic-bezier(.34,1.32,.64,1), filter 150ms' }}
-        // Only the width animates; the height is fixed.
+        style={{
+          width: wide ? 412 : 208,
+          // Hover: a light springy bounce only (no widening).
+          transform: hover && !open ? 'scale(1.035)' : 'none',
+          transition: 'width 380ms cubic-bezier(.34,1.32,.64,1), transform 280ms cubic-bezier(.34,1.8,.64,1), filter 150ms',
+        }}
+        // Width and the hover scale animate; the height is fixed.
         className="wt-glass wt-pill flex h-10 shrink-0 items-center gap-1 overflow-hidden rounded-full pr-1.5">
       {prompt ? (
         <>
