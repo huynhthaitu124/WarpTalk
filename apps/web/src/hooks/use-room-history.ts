@@ -107,7 +107,25 @@ export function useEndedRoomRecord(
     select: (data) => data.rooms.find((item) => item.id === roomId) ?? null,
     refetchInterval: (query: {
       state: { data?: Awaited<ReturnType<typeof roomHistoryService.listEndedRooms>> };
-    }) => endedRecordRefetchInterval({ rooms: query.state.data?.rooms, roomId, status, endedAt }),
+    }) => {
+      const interval = endedRecordRefetchInterval({ rooms: query.state.data?.rooms, roomId, status, endedAt });
+      console.info(`[record-poll] room=${roomId} interval=${interval} visible=${typeof document === "undefined" ? "n/a" : document.visibilityState}`);
+      return interval;
+    },
+    // The desktop app's main window is usually covered by the meeting app when a meeting ends,
+    // and WebKit reports a covered window as hidden: React Query then skips every interval tick,
+    // so the record sat on "Generating summary…" until the window came back (and a summary done
+    // 2s after the end showed 10 minutes later). The interval is bounded by the predicates above
+    // (finalizing window / 15 minutes), so polling while hidden costs a few requests at most.
+    refetchIntervalInBackground: true,
+    // While something is still generating, coming back to the window always re-asks, even inside
+    // the 60s staleTime.
+    refetchOnWindowFocus: (query: {
+      state: { data?: Awaited<ReturnType<typeof roomHistoryService.listEndedRooms>> };
+    }) =>
+      endedRecordRefetchInterval({ rooms: query.state.data?.rooms, roomId, status, endedAt }) === false
+        ? true
+        : "always",
   });
 }
 

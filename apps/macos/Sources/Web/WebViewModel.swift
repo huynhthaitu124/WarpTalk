@@ -33,12 +33,26 @@ final class WebViewModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         Self.register(replyHandler: bridge, on: cfg.userContentController)
         let wv = WKWebView(frame: .zero, configuration: cfg)
         if #available(macOS 13.3, *) { wv.isInspectable = true }   // WKWebView.h: isInspectable macOS 13.3+. Safari > Develop to inspect (dev)
+        Self.disableOcclusionDetection(wv)
         webView = wv
         super.init()
         bridge.webView = webView
         webView.navigationDelegate = self
         webView.uiDelegate = self
         load()
+    }
+
+    /// While the main window is covered (user is in the meeting app) WebKit treats the page as hidden: it defers
+    /// `getUserMedia` and throttles JS, so the copilot mic only published once the window came back (up to 30s+).
+    /// `_setWindowOcclusionDetectionEnabled:` (WKWebViewPrivate.h, private; Electron uses it) keeps the page "visible".
+    static func disableOcclusionDetection(_ wv: WKWebView) {
+        let sel = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+        guard wv.responds(to: sel), let imp = wv.method(for: sel) else {
+            NSLog("[web] _setWindowOcclusionDetectionEnabled unavailable: mic may wait until the window is visible")
+            return
+        }
+        typealias Fn = @convention(c) (AnyObject, Selector, Bool) -> Void
+        unsafeBitCast(imp, to: Fn.self)(wv, sel, false)
     }
 
     /// `addScriptMessageHandlerWithReply:contentWorld:name:` (WKUserContentController.h:98, macOS 11+) takes a
