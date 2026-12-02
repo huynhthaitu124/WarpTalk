@@ -94,7 +94,8 @@ async fn adapters_read_room_workspace_and_ai_settings() {
     let policy = PgWorkspaceAiPolicy::new(pool.clone());
     let ws_id = WorkspaceId::from_uuid(ws);
     assert!(policy.ai_retrieval_allowed(ws_id).await.unwrap());
-    assert!(!policy.external_llm_allowed(ws_id).await.unwrap());
+    // Absent `externalLlmAllowed` means allowed (4832fb2).
+    assert!(policy.external_llm_allowed(ws_id).await.unwrap());
     // Unknown workspace defaults to false.
     assert!(
         !policy

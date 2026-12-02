@@ -212,6 +212,13 @@ async fn harness_with(knowledge: Arc<dyn KnowledgeRetriever>, config: Value) -> 
     let store = SettingsStore::new(pool, Some(redis.clone()));
     register_defaults(&store);
     register_config(&store);
+    // These tests drive single short segments through the later stages; the decide gate
+    // (unit-tested in `gate.rs`) would throttle them, so it is off unless a test sets it.
+    let mut config = config;
+    if let Some(o) = config.as_object_mut() {
+        o.entry("decide_gate")
+            .or_insert_with(|| json!({"enabled": false}));
+    }
     let (ws, room) = (WorkspaceId::new(), RoomId::new());
     store
         .put(Scope::Workspace(ws), NS_SUGGESTION, config.clone(), None)
@@ -515,6 +522,27 @@ async fn category_disabled_by_config_is_silent() {
     assert_eq!(
         h.engine.process(&h.seg(TEXT)).await,
         Outcome::UnknownCategory
+    );
+}
+
+#[tokio::test]
+async fn decide_gate_throttles_a_short_first_segment_when_enabled() {
+    let Some(h) = harness(json!({"enabled": true, "cooldown_seconds": 0,
+        "decide_gate": {"enabled": true, "min_new_words": 10}}))
+    .await
+    else {
+        return;
+    };
+    // TEXT is 9 words: below min_new_words, so decide is not called at all.
+    assert_eq!(h.engine.process(&h.seg(TEXT)).await, Outcome::Throttled);
+    // The next segment brings the words since the last decide past the floor.
+    h.llm.script_decide(decide("term", 0.9));
+    h.llm.script_generate(hint("Next.js is a React framework."));
+    assert_eq!(
+        h.engine
+            .process(&h.seg("and Kubernetes for the deploys"))
+            .await,
+        Outcome::Published
     );
 }
 
