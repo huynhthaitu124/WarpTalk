@@ -34,6 +34,35 @@ pub enum Rejection {
     MixedScripts,
     /// The prompt's code-switch seed read back as if it had been said (prompt echo on noise).
     PromptEcho,
+    /// A short non-Latin line ("います") from a speaker pinned to a Latin-script language: the
+    /// decoder ignoring the pin on noise or foreign speech, never what was said.
+    WrongScript,
+}
+
+/// Non-Latin lines up to this many letters count as stray fragments for [`wrong_script`];
+/// longer ones may be real foreign speech and stay (the client can then offer a language).
+const WRONG_SCRIPT_MAX_LETTERS: usize = 8;
+
+/// Declared languages written in a non-Latin script.
+fn non_latin_language(code: &str) -> bool {
+    matches!(
+        code,
+        "ja" | "ko" | "zh" | "th" | "ru" | "uk" | "ar" | "fa" | "he" | "hi" | "bn" | "ta" | "el"
+    )
+}
+
+/// See [`Rejection::WrongScript`].
+pub(crate) fn wrong_script(text: &str, declared: Option<&str>) -> bool {
+    let Some(decl) = declared.map(base).filter(|d| !d.is_empty() && d != "auto") else {
+        return false;
+    };
+    if non_latin_language(&decl) {
+        return false;
+    }
+    let scripts: Vec<&str> = text.chars().filter_map(script).collect();
+    !scripts.is_empty()
+        && scripts.len() <= WRONG_SCRIPT_MAX_LETTERS
+        && scripts.iter().all(|s| *s != "latin")
 }
 
 /// Checks a final transcript against the turn it came from. `speech_ms == None` (unknown)
@@ -80,6 +109,9 @@ pub fn check_with(
     }
     if echoes_seed(text) {
         return Err(Rejection::PromptEcho);
+    }
+    if wrong_script(text, declared) {
+        return Err(Rejection::WrongScript);
     }
     let Some(ms) = speech_ms else { return Ok(()) };
     let syllables = syllables(text) as f32;
@@ -231,7 +263,7 @@ mod tests {
         );
         assert_eq!(
             check("| 특", Some(400), Some("en")),
-            Err(Rejection::OffLanguageFiller)
+            Err(Rejection::WrongScript)
         );
         assert_eq!(
             check("東京 Tokyo", Some(1_200), Some("ja")),
@@ -239,6 +271,30 @@ mod tests {
         );
         assert_eq!(check("Xin chào, OK nhé", Some(1_500), None), Ok(()));
         assert_eq!(check("Hello world", Some(1_000), Some("en")), Ok(()));
+    }
+
+    #[test]
+    fn short_non_latin_lines_from_a_latin_pin_are_dropped() {
+        assert_eq!(
+            check("います", Some(2_000), Some("vi")),
+            Err(Rejection::WrongScript)
+        );
+        assert_eq!(
+            check("ありがとう", Some(3_000), Some("en")),
+            Err(Rejection::WrongScript)
+        );
+        // Long foreign text may be real speech; pins to non-Latin languages and auto are untouched.
+        assert_eq!(
+            check(
+                "今日は会議の資料を確認してから連絡します",
+                Some(4_000),
+                Some("vi")
+            ),
+            Ok(())
+        );
+        assert_eq!(check("はい", Some(2_000), Some("ja")), Ok(()));
+        assert!(!wrong_script("います", None));
+        assert!(!wrong_script("Ừ", Some("vi")));
     }
 
     #[test]

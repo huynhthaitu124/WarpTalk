@@ -442,7 +442,9 @@ impl TurnMachine {
                     match front.emitter.push_delta(&d) {
                         Ok(sentences) => {
                             for s in sentences {
-                                if crate::guard::mixed_scripts(&s) {
+                                if crate::guard::mixed_scripts(&s)
+                                    || crate::guard::wrong_script(&s, front.lang_hint.as_deref())
+                                {
                                     continue;
                                 }
                                 out.push(Out::Segment {

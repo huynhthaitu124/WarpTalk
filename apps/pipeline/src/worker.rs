@@ -15,7 +15,7 @@ use thiserror::Error;
 use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
-use warptalk_audio::{Frame, SAMPLE_RATE_16K, resample};
+use warptalk_audio::{Frame, SAMPLE_RATE_16K, ZeroGapFilter, resample};
 use warptalk_ingress::FRAME_SAMPLES;
 use warptalk_kernel::RoomId;
 use warptalk_pipeline_runtime::{
@@ -192,6 +192,9 @@ fn effective_config(base: &PipelineConfig, flash: Option<bool>) -> PipelineConfi
     cfg
 }
 
+/// 16 kHz samples removed from inbound audio as sender-underrun zero holes.
+const ZERO_GAP_METRIC: &str = "warptalk_pipeline_zero_gap_samples_dropped_total";
+
 struct ActiveSpeaker {
     handle: SpeakerHandle,
     chunker: FrameChunker,
@@ -332,22 +335,35 @@ impl Runner {
 }
 
 /// Converts arbitrary-length blocks at any rate into 32 ms mono 16 kHz frames. Each output
-/// frame is stamped with the capture instant of the block that completed it.
-#[derive(Debug, Default)]
+/// frame is stamped with the capture instant of the block that completed it. Short exact-zero
+/// holes (sender underruns, see [`ZeroGapFilter`]) are removed before framing.
+#[derive(Debug)]
 pub struct FrameChunker {
     buf: Vec<f32>,
+    gaps: ZeroGapFilter,
+}
+
+impl Default for FrameChunker {
+    fn default() -> Self {
+        Self {
+            buf: Vec::new(),
+            gaps: ZeroGapFilter::for_16k(),
+        }
+    }
 }
 
 impl FrameChunker {
     pub fn push(&mut self, frame: &Frame, captured_at: Instant, mut out: impl FnMut(AudioFrame)) {
+        let before = self.gaps.dropped();
         if frame.sample_rate_hz == SAMPLE_RATE_16K {
-            self.buf.extend_from_slice(&frame.samples);
+            self.gaps.process(&frame.samples, &mut self.buf);
         } else {
-            self.buf.extend(resample(
-                &frame.samples,
-                frame.sample_rate_hz,
-                SAMPLE_RATE_16K,
-            ));
+            let pcm = resample(&frame.samples, frame.sample_rate_hz, SAMPLE_RATE_16K);
+            self.gaps.process(&pcm, &mut self.buf);
+        }
+        let dropped = self.gaps.dropped() - before;
+        if dropped > 0 {
+            metrics::counter!(ZERO_GAP_METRIC).increment(dropped);
         }
         let mut consumed = 0;
         while self.buf.len() - consumed >= FRAME_SAMPLES {

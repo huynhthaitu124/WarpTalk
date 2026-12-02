@@ -135,6 +135,69 @@ const EN_STOP: &[&str] = &[
     "going", "get", "make", "then", "also", "after", "before", "more", "all", "some", "any",
 ];
 
+/// Frequent French words that are neither English nor Vietnamese function words: a line with
+/// [`OTHER_LATIN_MIN`] of them is another Latin-script language, which the vi/en heuristic must
+/// not call English (nor, by its accents, Vietnamese).
+const FR_STOP: &[&str] = &[
+    "les",
+    "des",
+    "du",
+    "avec",
+    "mes",
+    "est",
+    "je",
+    "c'est",
+    "une",
+    "pour",
+    "que",
+    "qui",
+    "dans",
+    "cette",
+    "ce",
+    "pas",
+    "sur",
+    "aux",
+    "donc",
+    "mais",
+    "nous",
+    "vous",
+    "ils",
+    "elle",
+    "comme",
+    "très",
+    "être",
+    "sont",
+    "avons",
+    "leur",
+    "ici",
+    "alors",
+    "voilà",
+    "oui",
+    "merci",
+    "bonjour",
+    "le",
+    "et",
+    "il",
+    "j'ai",
+    "c'était",
+    "parce",
+    "aussi",
+    "encore",
+    "toujours",
+    "évidemment",
+];
+/// See [`FR_STOP`].
+const OTHER_LATIN_MIN: usize = 2;
+
+/// The line reads as another Latin-script language (French), not vi/en.
+pub fn other_latin(text: &str) -> bool {
+    words(text)
+        .filter(|w| FR_STOP.contains(&w.as_str()))
+        .take(OTHER_LATIN_MIN)
+        .count()
+        >= OTHER_LATIN_MIN
+}
+
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !(c.is_alphabetic() || c == '\'' || is_vi_marked(c)))
         .filter(|w| !w.is_empty())
@@ -262,7 +325,7 @@ pub fn relabel(
         return None;
     }
     let has = |l: &str| candidates.iter().any(|c| base(c) == l);
-    if !(has("vi") && has("en")) || words(text).count() < RELABEL_MIN_WORDS {
+    if !(has("vi") && has("en")) || words(text).count() < RELABEL_MIN_WORDS || other_latin(text) {
         return None;
     }
     let strict = LangDetectConfig {
@@ -420,6 +483,24 @@ mod tests {
             relabel("Let's move on to the next item", "vi", &vi_en(), &cfg()),
             Some("en")
         );
+    }
+
+    #[test]
+    fn relabel_leaves_french_alone() {
+        assert!(other_latin(
+            "the story avec mes bots du coup cette semaine."
+        ));
+        assert_eq!(
+            relabel(
+                "the story avec mes bots du coup cette semaine.",
+                "vi",
+                &vi_en(),
+                &cfg()
+            ),
+            None
+        );
+        assert!(!other_latin("Let's move on to the next item"));
+        assert!(!other_latin("Chúng ta cần deploy lên production"));
     }
 
     #[test]

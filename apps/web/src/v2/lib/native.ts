@@ -136,13 +136,15 @@ export interface OverlayState {
   endingIn?: number;
   /** Auto-detect: a call is open but no copilot runs; the pill offers `start` (or `dismiss`). */
   prompt?: { app: string; code: string };
+  /** The far side is speaking a language outside the meeting's list: offer to add it (`addLang` / `skipLang`). */
+  langPrompt?: { code: string; label: string };
 }
 export interface OverlayAskMessage {
   key: string; role: 'user' | 'assistant'; content: string; status?: 'streaming' | 'done' | 'error'; error?: string; incomplete?: boolean;
 }
 export interface OverlayAsk { messages: OverlayAskMessage[]; busy: boolean }
 /** `expand` / `collapse` / `hide` / `resize` (value `WxH`) / `hitrect` (value `x,y,w,h`) only affect the native window and never reach the main page. */
-export type OverlayCommand = 'start' | 'stop' | 'listen' | 'far' | 'mic' | 'end' | 'closed' | 'ready' | 'expand' | 'collapse' | 'hide' | 'resize' | 'hitrect' | 'glass' | 'testLine' | 'ask' | 'askStop' | 'link' | 'drag' | 'keepGoing' | 'dismiss';
+export type OverlayCommand = 'start' | 'stop' | 'listen' | 'far' | 'mic' | 'end' | 'closed' | 'ready' | 'expand' | 'collapse' | 'hide' | 'resize' | 'hitrect' | 'glass' | 'testLine' | 'ask' | 'askStop' | 'link' | 'drag' | 'keepGoing' | 'dismiss' | 'addLang' | 'skipLang';
 
 export type NativeEvent =
   | ({ type: 'status'; ts: string } & CaptureStatus)

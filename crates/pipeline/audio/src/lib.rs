@@ -132,6 +132,80 @@ pub fn resample(input: &[f32], from_hz: u32, to_hz: u32) -> Vec<f32> {
     out
 }
 
+/// Removes short runs of exact digital zeros that interrupt a signal (sender underruns).
+///
+/// Some capture paths (macOS app-audio tap -> LiveKit) pad late buffers with exact zeros,
+/// leaving 0.5-30 ms holes inside words that make STT drop or garble whole phrases. Real
+/// audio, even a quiet room, almost never holds the same exact `0.0` for this long, while
+/// true digital silence lasts far longer. A zero run is dropped when it is at least
+/// `min_run` and at most `max_run` samples long and sits after a non-zero sample; longer
+/// runs (real silence) pass through untouched. Streaming: up to `max_run` zeros are held
+/// back until the run's end decides their fate.
+#[derive(Debug, Clone)]
+pub struct ZeroGapFilter {
+    min_run: usize,
+    max_run: usize,
+    /// Zeros held back from the run in progress.
+    pending: usize,
+    /// The run in progress already exceeded `max_run`: zeros pass straight through.
+    long_run: bool,
+    seen_signal: bool,
+    dropped: u64,
+}
+
+impl ZeroGapFilter {
+    pub fn new(min_run: usize, max_run: usize) -> Self {
+        Self {
+            min_run: min_run.max(1),
+            max_run: max_run.max(min_run.max(1)),
+            pending: 0,
+            long_run: false,
+            seen_signal: false,
+            dropped: 0,
+        }
+    }
+
+    /// Defaults for 16 kHz: drop runs of 0.5-30 ms.
+    pub fn for_16k() -> Self {
+        Self::new(8, 480)
+    }
+
+    /// Total samples removed so far.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Appends the filtered `input` to `out`.
+    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        for &s in input {
+            if s == 0.0 {
+                if self.long_run {
+                    out.push(0.0);
+                    continue;
+                }
+                self.pending += 1;
+                if self.pending > self.max_run {
+                    out.extend(std::iter::repeat_n(0.0, self.pending));
+                    self.pending = 0;
+                    self.long_run = true;
+                }
+                continue;
+            }
+            if self.pending > 0 {
+                if self.seen_signal && self.pending >= self.min_run {
+                    self.dropped += self.pending as u64;
+                } else {
+                    out.extend(std::iter::repeat_n(0.0, self.pending));
+                }
+                self.pending = 0;
+            }
+            self.long_run = false;
+            self.seen_signal = true;
+            out.push(s);
+        }
+    }
+}
+
 /// Fixed-capacity (in samples) ring: oldest samples are overwritten.
 #[derive(Debug, Clone)]
 pub struct RingBuffer {
@@ -272,5 +346,35 @@ mod tests {
         assert!((f.rms() - 0.5).abs() < 1e-6);
         let g = f.clone();
         assert!(Arc::ptr_eq(&f.samples, &g.samples));
+    }
+
+    #[test]
+    fn zero_gap_filter_drops_short_holes_only() {
+        let mut f = ZeroGapFilter::new(8, 480);
+        let mut out = Vec::new();
+        let mut input = vec![0.1; 100];
+        input.extend(vec![0.0; 50]); // hole: dropped
+        input.extend(vec![0.2; 100]);
+        input.extend(vec![0.0; 4]); // shorter than min_run: kept
+        input.extend(vec![0.3; 10]);
+        input.extend(vec![0.0; 1000]); // real silence: kept
+        input.extend(vec![0.4; 10]);
+        // Split across calls to exercise streaming state.
+        for chunk in input.chunks(37) {
+            f.process(chunk, &mut out);
+        }
+        assert_eq!(f.dropped(), 50);
+        assert_eq!(out.len(), input.len() - 50);
+        assert_eq!(out.iter().filter(|s| **s == 0.0).count(), 1004);
+    }
+
+    #[test]
+    fn zero_gap_filter_keeps_leading_silence() {
+        let mut f = ZeroGapFilter::for_16k();
+        let mut out = Vec::new();
+        f.process(&[0.0; 100], &mut out);
+        f.process(&[0.5; 10], &mut out);
+        assert_eq!(out.len(), 110);
+        assert_eq!(f.dropped(), 0);
     }
 }

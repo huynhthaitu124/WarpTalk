@@ -191,7 +191,8 @@ export function OverlayPage() {
   const tips = state.suggestions.length + state.followUps.length;
   const last = state.lines[state.lines.length - 1];
   const prompt = state.prompt;
-  const wide = prompt ? true : pinned ?? active;
+  const langPrompt = prompt ? undefined : state.langPrompt;
+  const wide = prompt || langPrompt ? true : pinned ?? active;
   /** Hide the whole overlay (X on pill or card); reset so the pill starts closed when it is shown again. */
   const hideOverlay = () => {
     openRef.current = false;
@@ -362,6 +363,24 @@ export function OverlayPage() {
           </button>
           <button type="button" aria-label="Not now" title="Not now" data-testid="copilot-pill-dismiss"
             onClick={() => { send('dismiss'); hideOverlay(); }}
+            className="grid size-7 shrink-0 place-items-center rounded-full bg-[#ffffff]/[0.08] text-[#e5e5ea]/80 hover:bg-[#ffffff]/15 hover:text-[#ffffff]">
+            <X size={12} weight="bold" />
+          </button>
+        </>
+      ) : langPrompt ? (
+        <>
+          <button type="button" onClick={() => send('addLang', langPrompt.code)} data-testid="copilot-pill-lang"
+            className="flex h-full min-w-0 flex-1 items-center gap-2 pl-4 text-left">
+            <span className="min-w-0 flex-1 truncate whitespace-nowrap text-[13px] font-semibold text-[#f5f5f7]">
+              Hearing {langPrompt.label} · add to meeting?
+            </span>
+          </button>
+          <button type="button" data-testid="copilot-pill-lang-add" onClick={() => send('addLang', langPrompt.code)}
+            className="wt-light-btn h-7 shrink-0 rounded-full px-3 text-[12px] font-semibold">
+            Add {langPrompt.label}
+          </button>
+          <button type="button" aria-label="Not now" title="Not now" data-testid="copilot-pill-lang-skip"
+            onClick={() => send('skipLang', langPrompt.code)}
             className="grid size-7 shrink-0 place-items-center rounded-full bg-[#ffffff]/[0.08] text-[#e5e5ea]/80 hover:bg-[#ffffff]/15 hover:text-[#ffffff]">
             <X size={12} weight="bold" />
           </button>

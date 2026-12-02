@@ -7,7 +7,8 @@ import {
 import { ApiError, deviceId } from '@v2/lib/api';
 import { useAuth, useProfile } from '@v2/lib/auth';
 import { useWorkspace } from '@v2/lib/workspace';
-import { useEndMeeting, useMeetingJoin, useRoom, useUpdateMyLanguages } from '@v2/lib/queries';
+import { useEndMeeting, useMeetingJoin, useRoom, useUpdateMyLanguages, useUpdateRoom } from '@v2/lib/queries';
+import { FOREIGN_MIN_LINES, FOREIGN_WINDOW_MS, foreignLanguageOf, languageName } from '@v2/lib/foreignLanguage';
 import { sendTestLine, useFollowUps, useSuggestionStream, useSuggestionTestMode } from '@v2/lib/suggestions';
 import { defaultReadingLanguage, languageLabel } from '@v2/lib/languages';
 import { languageOptions } from '@v2/lib/languageOptions';
@@ -378,6 +379,53 @@ export function ExternalPage() {
       ...(m.status ? { status: m.status } : {}), ...(m.error ? { error: m.error } : {}), ...(m.incomplete ? { incomplete: true } : {}),
     })),
   }), [askHistory.data, assistant.local, assistant.busy]);
+  // ---- far side speaking a language outside the meeting's list: the pill offers to add it
+  // A single-language meeting pins STT; French then comes out as French mixed with invented
+  // Vietnamese. Never switched silently (a wrong guess would unpin a good meeting): the host is asked,
+  // once per language per meeting, after a few clear lines.
+  const updateRoom = useUpdateRoom(roomId ?? '');
+  const [langPrompt, setLangPrompt] = useState<{ code: string; label: string } | null>(null);
+  const foreignSkipped = useRef(new Set<string>());
+  const foreignSeen = useRef(new Map<string, number[]>());
+  const foreignRead = useRef(new Set<string>());
+  const meetingLangs = useMemo(
+    () => new Set([r?.sourceLanguage, ...(r?.targetLanguages ?? []), listen].filter((c): c is string => !!c && c !== 'auto')),
+    [r?.sourceLanguage, r?.targetLanguages, listen],
+  );
+  useEffect(() => {
+    if (!isHost || !roomId || roomTerminal || langPrompt) return;
+    const t = Date.now();
+    for (const l of lines.slice(-30)) {
+      const key = `${roomId}:${l.id}`;
+      if (!l.final || foreignRead.current.has(key) || (!!userId && l.speakerUserId === userId)) continue;
+      foreignRead.current.add(key);
+      const code = foreignLanguageOf(l.text);
+      if (!code || meetingLangs.has(code) || foreignSkipped.current.has(`${roomId}:${code}`)) continue;
+      const seen = (foreignSeen.current.get(`${roomId}:${code}`) ?? []).filter((at) => t - at < FOREIGN_WINDOW_MS);
+      seen.push(t);
+      foreignSeen.current.set(`${roomId}:${code}`, seen);
+      if (seen.length >= FOREIGN_MIN_LINES) {
+        setLangPrompt({ code, label: languageName(code) });
+        break;
+      }
+    }
+  }, [lines, isHost, roomId, roomTerminal, langPrompt, userId, meetingLangs]);
+  function addMeetingLanguage(code: string) {
+    setLangPrompt(null);
+    if (!roomId) return;
+    foreignSkipped.current.add(`${roomId}:${code}`);
+    // Several languages: the far side is detected among them (the stand-in seat follows the source).
+    const langs = [...meetingLangs, code].filter((c, i, a) => a.indexOf(c) === i);
+    setFar('auto');
+    void updateRoom.mutateAsync({ sourceLanguage: 'auto', targetLanguages: langs })
+      .then(() => setActionError(null))
+      .catch((e) => setActionError({ code: errCode(e), message: errMsg(e) }));
+  }
+  function skipMeetingLanguage(code: string) {
+    setLangPrompt(null);
+    if (roomId) foreignSkipped.current.add(`${roomId}:${code}`);
+  }
+
   const lineAt = useRef(new Map<string, number>());
   const overlayState = useMemo<OverlayState>(() => {
     const at = lineAt.current;
@@ -409,8 +457,9 @@ export function ExternalPage() {
       ...(needsJoin ? { needsJoin: true } : {}),
       ...(parsed.ok ? { link: link.trim() } : {}),
       ...(endingAt !== null && !roomTerminal ? { endingIn: Math.max(0, Math.ceil((endingAt - now) / 1000)) } : {}),
+      ...(langPrompt && !roomTerminal ? { langPrompt } : {}),
     };
-  }, [endingAt, endTick, askState, testMode, lines, userId, listen, far, micOn, title, r?.title, roomTerminal, running, roomId, busy, hasRun, live.status.state, live.errors, actionError, captionsState, captionsMsg, suggestionStream.items, suggestionStream.status, followUps.data]);
+  }, [langPrompt, endingAt, endTick, askState, testMode, lines, userId, listen, far, micOn, title, r?.title, roomTerminal, running, roomId, busy, hasRun, live.status.state, live.errors, actionError, captionsState, captionsMsg, suggestionStream.items, suggestionStream.status, followUps.data]);
   const overlayStateRef = useRef(overlayState);
   overlayStateRef.current = overlayState;
   useEffect(() => { void native?.pushOverlayState?.(overlayState).catch(() => undefined); }, [native, overlayState]);
@@ -459,6 +508,10 @@ export function ExternalPage() {
   }, [native]);
 
   const updateLangs = useUpdateMyLanguages(roomId ?? '');
+  // The language question must be seen: bring the pill back if the user had closed it.
+  useEffect(() => {
+    if (langPrompt && overlayClosed) openCopilot();
+  }, [langPrompt, overlayClosed, openCopilot]);
   // Copilot mode: the pill is the whole UI, so show it as soon as the page opens (it reads "Connecting…").
   const pillShown = useRef(false);
   useEffect(() => {
@@ -529,6 +582,8 @@ export function ExternalPage() {
       case 'ready': void native?.pushOverlayState?.(overlayStateRef.current).catch(() => undefined); break;
       case 'closed': setOverlayClosed(true); break;
       case 'end': void endSession(); break;
+      case 'addLang': if (value) addMeetingLanguage(value); break;
+      case 'skipLang': if (value) skipMeetingLanguage(value); break;
       case 'keepGoing': callSeen.current = false; callMissing.current = 0; setEndingAt(null); break;
       case 'ask': {
         // Suggestion actions carry the hint's context and may run long: the server caps questions at ASK_MAX_CHARS.

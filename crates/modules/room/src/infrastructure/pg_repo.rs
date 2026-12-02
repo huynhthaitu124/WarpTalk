@@ -1559,6 +1559,23 @@ impl RoomRepo for PgRoomRepo {
             .await
             .map_err(map_sqlx_error)?;
         }
+        if source != rec.source_language {
+            // Bridge rooms: the stand-in seat speaks (and is dubbed in) the far side's language,
+            // as on a re-pinning claim. A desktop session (Teams without a link) cannot be
+            // re-claimed, so changing its meeting languages goes through here. No-op elsewhere.
+            sqlx::query(
+                "UPDATE translation_room.translation_room_participants \
+                 SET speak_language = $3, listen_language = $3, updated_at = $4 \
+                 WHERE translation_room_id = $1 AND user_id = $2",
+            )
+            .bind(input.room.as_uuid())
+            .bind(STAND_IN_USER_ID)
+            .bind(&source)
+            .bind(input.now)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
         let snap = if langs_changed {
             Snap::Reconcile
         } else {
