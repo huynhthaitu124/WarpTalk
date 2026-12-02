@@ -202,17 +202,18 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         let processes = DeviceManager.audioProcesses()
         return RunningMeetingApps.current().map { t in
             let ids = Set(DeviceManager.processObjects(for: t))
-            let producing = processes.contains { ids.contains($0.objectID) && $0.isRunningOutput }
-            var row: [String: Any] = ["bundleId": t.bundleID, "name": t.name, "pid": Int(t.pid), "producingAudio": producing]
+            let mine = processes.filter { ids.contains($0.objectID) }
+            let producing = mine.contains { $0.isRunningOutput }
+            let usingMic = mine.contains { $0.isRunningInput }
+            var row: [String: Any] = ["bundleId": t.bundleID, "name": t.name, "pid": Int(t.pid), "producingAudio": producing, "usingMic": usingMic]
             let titles = CallWindows.titles(pid: t.pid)
-            if let open = CallWindows.isCallOpen(titles: titles, bundleID: t.bundleID) { row["callOpen"] = open }
-            if let code = CallWindows.meetCode(titles: titles) {
-                row["callCode"] = code
-            } else if titles == nil, let codes = BrowserTabs.meetCodes(bundleID: t.bundleID) {
-                // No Screen Recording permission: ask the browser for its tab URLs (Automation prompt once).
-                row["callOpen"] = !codes.isEmpty
-                if let code = codes.first { row["callCode"] = code }
-            }
+            // Browser tab URLs (Automation prompt once): without Screen Recording permission, or when the browser
+            // holds the mic but its visible (active) tabs show no call, e.g. the user switched away from the call tab.
+            let tabs = CallWindows.needsTabURLs(titles: titles, usingMic: usingMic) ? BrowserTabs.urls(bundleID: t.bundleID) : nil
+            let call = CallWindows.detect(bundleID: t.bundleID, titles: titles, tabURLs: tabs, usingMic: usingMic)
+            if let open = call.open { row["callOpen"] = open }
+            if let code = call.code { row["callCode"] = code }
+            if let provider = call.provider { row["callProvider"] = provider }
             return row
         }
     }
@@ -230,10 +231,20 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
 }
 
-/// Whether a meeting app shows a call window, from window titles ("Meet - abc-defg-hij",
-/// "Zoom Meeting", Teams' "Meeting ..."). `nil` when titles are unreadable (no Screen Recording
-/// permission) or the app is not one we know: the caller must then not infer anything.
+/// Whether a meeting app is in a call, from window titles ("Meet - abc-defg-hij", "Zoom Meeting"),
+/// browser tab URLs and, for Microsoft Teams, whether it holds the microphone (Teams keeps the mic
+/// open for the whole call, muted or not, and releases it when the call ends; its window titles
+/// alone cannot tell a meeting from a chat named "... meeting"). `open == nil` when nothing can be
+/// read (no Screen Recording permission and no other signal): the caller must then not infer anything.
 enum CallWindows {
+    struct Call: Equatable {
+        var open: Bool?
+        /// Google Meet code, so the copilot can be offered for that call.
+        var code: String?
+        /// "google_meet" | "teams" while `open == true`.
+        var provider: String?
+    }
+
     /// Titles of the app's normal windows; `nil` when none is readable (no Screen Recording permission).
     static func titles(pid: pid_t) -> [String]? {
         guard let info = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
@@ -246,20 +257,63 @@ enum CallWindows {
         return titles.contains(where: { !$0.isEmpty }) ? titles : nil
     }
 
-    static func isCallOpen(titles: [String]?, bundleID: String) -> Bool? {
-        guard let titles else { return nil }
+    static func needsTabURLs(titles: [String]?, usingMic: Bool) -> Bool {
+        guard let titles else { return true }
+        return usingMic && meetCode(titles: titles) == nil && !titles.contains(where: isTeamsWebTitle)
+    }
+
+    static func isTeamsApp(_ bundleID: String) -> Bool { bundleID.lowercased().hasPrefix("com.microsoft.teams") }
+
+    /// Pure decision from what could be read, so it is unit-tested.
+    /// - titles: the app's window titles (`nil` = unreadable). For a browser only the active tab of each window shows.
+    /// - tabURLs: every tab URL of a browser, read via Apple Events when titles are unreadable (`nil` = unknown).
+    static func detect(bundleID: String, titles: [String]?, tabURLs: [String]?, usingMic: Bool) -> Call {
         let id = bundleID.lowercased()
-        let matches: (String) -> Bool
-        if id.contains("zoom") {
-            matches = { $0.range(of: "zoom (meeting|webinar)", options: [.regularExpression, .caseInsensitive]) != nil }
-        } else if id.contains("teams") {
-            matches = { $0.range(of: "meeting|call|cuộc họp", options: [.regularExpression, .caseInsensitive]) != nil }
-        } else {
-            // Browsers: Google Meet titles its call tab "Meet - <code>" (only the active tab of each
-            // window is visible, so a switched tab reads as "no call": callers debounce).
-            matches = { meetCode(title: $0) != nil }
+        if isTeamsApp(id) {
+            // Desktop Teams ("Microsoft Teams" / MSTeams): the mic is the call. A meeting window title helps while
+            // Teams has not opened the mic yet (joined without audio); titles of chats/tabs never count.
+            let open = usingMic || (titles?.contains(where: isTeamsDesktopCallTitle) ?? false)
+            return Call(open: open, code: nil, provider: open ? "teams" : nil)
         }
-        return titles.contains(where: matches)
+        if id.contains("zoom") {
+            guard let titles else { return Call() }
+            return Call(open: titles.contains { $0.range(of: "zoom (meeting|webinar)", options: [.regularExpression, .caseInsensitive]) != nil })
+        }
+        // Browsers: Google Meet titles its call tab "Meet - <code>" (only the active tab of each window is
+        // visible, so a switched tab reads as "no call": callers debounce). Teams on the web keeps the same URL
+        // in and out of a call (teams.microsoft.com/v2/), so a Teams tab + the browser holding the mic is the call.
+        // A Meet URL alone may be a "you left the meeting" page: count it only while titles are unreadable or the mic is held.
+        let urlMeet = titles == nil || usingMic ? tabURLs.flatMap { BrowserTabs.codesIn($0.joined(separator: "\n")).first } : nil
+        let meetCode = meetCode(titles: titles) ?? urlMeet
+        let teamsTab = (titles?.contains(where: isTeamsWebTitle) ?? false) || (tabURLs?.contains(where: isTeamsWebURL) ?? false)
+        let teamsCall = teamsTab && usingMic
+        if let meetCode { return Call(open: true, code: meetCode, provider: "google_meet") }
+        if teamsCall { return Call(open: true, code: nil, provider: "teams") }
+        if titles == nil && tabURLs == nil { return Call() }
+        return Call(open: false)
+    }
+
+    /// Main-window sections of desktop Teams ("Chat | Name | Microsoft Teams", "Calendar | ..."):
+    /// never a call, even when the chat is named after a meeting.
+    private static let teamsSections = ["activity", "chat", "teams", "calendar", "calls", "files", "apps", "onedrive",
+                                        "copilot", "community", "communities", "help", "settings", "search",
+                                        "hoạt động", "trò chuyện", "lịch", "cuộc gọi", "tệp"]
+
+    static func isTeamsDesktopCallTitle(_ title: String) -> Bool {
+        let t = title.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !t.isEmpty else { return false }
+        if let first = t.components(separatedBy: " | ").first, t.contains(" | "), teamsSections.contains(first) { return false }
+        // "Meeting with ...", "Meeting in \"General\"", "Call with ...", "Meet now", "Cuộc họp ..."; not "Calls"/"Calendar".
+        return t.range(of: #"\b(meeting|meet now|call|cuộc họp|cuộc gọi với)\b"#, options: .regularExpression) != nil
+    }
+
+    static func isTeamsWebTitle(_ title: String) -> Bool {
+        title.range(of: "microsoft teams", options: .caseInsensitive) != nil
+    }
+
+    static func isTeamsWebURL(_ url: String) -> Bool {
+        url.range(of: #"^https?://(teams\.microsoft\.com|teams\.live\.com|teams\.cloud\.microsoft)(/|$)"#,
+                  options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// Google Meet code ("abc-defg-hij") of a call window, so the app can offer the copilot for it.
@@ -273,22 +327,23 @@ enum CallWindows {
     }
 }
 
-/// Google Meet codes of the open tabs of a running browser, read via Apple Events (`osascript`), so
-/// call detection works without Screen Recording permission. macOS asks the user once ("WarpTalk wants
-/// to control Google Chrome"). Runs off the main thread (the consent dialog would block it) and is
-/// cached: callers poll, the first call returns `nil` and later ones the latest result.
+/// URLs of the open tabs of a running browser, read via Apple Events (`osascript`), so call detection
+/// (Meet codes, Teams tabs) works without Screen Recording permission. macOS asks the user once
+/// ("WarpTalk wants to control Google Chrome"). Runs off the main thread (the consent dialog would block
+/// it) and is cached: callers poll, the first call returns `nil` and later ones the latest result.
 enum BrowserTabs {
     private static let scripts: [String: String] = [
         "com.google.Chrome": "tell application id \"com.google.Chrome\" to get URL of every tab of every window",
+        "com.microsoft.edgemac": "tell application id \"com.microsoft.edgemac\" to get URL of every tab of every window",
         "com.apple.Safari": "tell application id \"com.apple.Safari\" to get URL of every tab of every window",
     ]
     private static let queue = DispatchQueue(label: "warptalk.browser-tabs")
     private static let lock = NSLock()
-    private static var cache: [String: (codes: [String]?, at: Date)] = [:]
+    private static var cache: [String: (urls: [String]?, at: Date)] = [:]
     private static var running: Set<String> = []
 
     /// `nil` = unknown (not a supported browser, no result yet, or Automation denied).
-    static func meetCodes(bundleID: String) -> [String]? {
+    static func urls(bundleID: String) -> [String]? {
         guard let script = scripts[bundleID] else { return nil }
         lock.lock()
         let hit = cache[bundleID]
@@ -297,14 +352,21 @@ enum BrowserTabs {
         lock.unlock()
         if start {
             queue.async {
-                let codes = run(script).map(codesIn)
+                let urls = run(script).map(splitURLs)
                 lock.lock()
-                cache[bundleID] = (codes, Date())
+                cache[bundleID] = (urls, Date())
                 running.remove(bundleID)
                 lock.unlock()
             }
         }
-        return hit?.codes
+        return hit?.urls
+    }
+
+    /// osascript prints a list as "a, b, c" (nested per window, flattened by the separator).
+    static func splitURLs(_ text: String) -> [String] {
+        text.components(separatedBy: CharacterSet(charactersIn: ",\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && $0 != "missing value" }
     }
 
     static func codesIn(_ text: String) -> [String] {

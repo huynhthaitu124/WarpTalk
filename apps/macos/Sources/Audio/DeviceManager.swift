@@ -17,6 +17,8 @@ struct AudioProcessInfo {
     let pid: pid_t
     let bundleID: String
     let isRunningOutput: Bool
+    /// The process records from an input device (a call app holding the mic; Teams keeps it while muted).
+    let isRunningInput: Bool
 }
 
 /// Thin CoreAudio HAL helpers (device list, defaults, process list).
@@ -106,7 +108,8 @@ enum DeviceManager {
             guard let pid: pid_t = getValue(id, kAudioProcessPropertyPID, default: pid_t(0)) else { return nil }
             let bid = getString(id, kAudioProcessPropertyBundleID) ?? ""
             let running: UInt32 = getValue(id, kAudioProcessPropertyIsRunningOutput, default: UInt32(0)) ?? 0
-            return AudioProcessInfo(objectID: id, pid: pid, bundleID: bid, isRunningOutput: running != 0)
+            let input: UInt32 = getValue(id, kAudioProcessPropertyIsRunningInput, default: UInt32(0)) ?? 0
+            return AudioProcessInfo(objectID: id, pid: pid, bundleID: bid, isRunningOutput: running != 0, isRunningInput: input != 0)
         }
     }
 

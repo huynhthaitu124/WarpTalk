@@ -24,10 +24,14 @@ export interface Capabilities {
   /** ISO 3166 region of the Mac, e.g. "VN"; empty when unknown. */
   region?: string;
 }
-/** `callOpen`: a call window is showing (from window titles); absent when the app cannot tell. */
+/** `callOpen`: the app is in a call (window titles, tab URLs, Teams holding the mic); absent when the app cannot tell. */
 export interface AudioApp { bundleId: string; name: string; pid: number; producingAudio: boolean; callOpen?: boolean;
+  /** The app records from the microphone (Teams holds it for the whole call). */
+  usingMic?: boolean;
   /** Google Meet code (`abc-defg-hij`) of an open Meet call tab, read from the browser's window titles. */
-  callCode?: string }
+  callCode?: string;
+  /** Which call is open, when `callOpen`: Teams calls have no code. */
+  callProvider?: 'google_meet' | 'teams' }
 export interface StartExternalCaptureOptions {
   appBundleId: string;
   roomId: string;

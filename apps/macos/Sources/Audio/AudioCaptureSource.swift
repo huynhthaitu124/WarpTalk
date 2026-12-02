@@ -32,6 +32,8 @@ struct MeetingAppSpec {
         .init(name: "Microsoft Teams", bundleIDs: ["com.microsoft.teams2", "com.microsoft.teams"], extraAudioPrefixes: []),
         // Safari renders web audio in a shared WebKit GPU process, not a child of Safari.
         .init(name: "Safari", bundleIDs: ["com.apple.Safari"], extraAudioPrefixes: ["com.apple.WebKit"]),
+        // Teams on the web is mostly used in Edge (helpers are com.microsoft.edgemac.helper...).
+        .init(name: "Microsoft Edge", bundleIDs: ["com.microsoft.edgemac"], extraAudioPrefixes: []),
     ]
 }
 

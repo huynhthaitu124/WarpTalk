@@ -43,8 +43,13 @@ const autoStartAt = new Map<string, number>();
 const BROWSER_RE = /chrome|safari|firefox|edge|brave|arc|opera|vivaldi|browser/i;
 
 /** The running audio app that most likely plays this provider's call (Teams app, a browser for Meet, else any audible app). */
-function pickAppFor(apps: AudioApp[], provider: string | undefined): AudioApp | undefined {
+function pickAppFor(apps: AudioApp[], provider: string | undefined, preferBundle?: string | null): AudioApp | undefined {
   const audible = (list: AudioApp[]) => list.find((a) => a.producingAudio) ?? list[0];
+  // Opened by the call detector for a call without a link (Teams): that app, whatever else plays audio.
+  if (preferBundle) {
+    const m = apps.filter((a) => a.bundleId === preferBundle);
+    if (m.length) return audible(m);
+  }
   if (provider === 'teams') {
     const m = apps.filter((a) => /teams/i.test(a.bundleId) || /teams/i.test(a.name));
     if (m.length) return audible(m);
@@ -77,6 +82,8 @@ export function ExternalPage() {
   // ---- form
   const [params] = useSearchParams();
   const auto = params.get('auto') === '1';
+  /** Bundle id of the call's app, when the call detector opened this page for a call it cannot link to (Teams). */
+  const appHint = params.get('app');
   const [link, setLink] = useState(() => params.get('link') ?? '');
   const [title, setTitle] = useState(() => params.get('title') ?? '');
   const [far, setFar] = useState(() => params.get('far') || 'en');
@@ -468,7 +475,7 @@ export function ExternalPage() {
   }, [auto, native, current, roomId, linkOk]);
   useEffect(() => {
     if (!auto || !native || !r || autoStarted.current || !canCapture || roomTerminal || running || busy) return;
-    const app = pickAppFor(apps, parsed.ok ? parsed.provider : undefined);
+    const app = pickAppFor(apps, parsed.ok ? parsed.provider : undefined, appHint);
     if (!app) return; // the app list refreshes every few seconds; try again then
     // The ref resets when this page remounts (feature gate / workspace reload); the module-level stamp does not, so a
     // failing start is not re-fired every few hundred ms (seen as a NOT_CAPTURER log flood in 0.2.10).
@@ -486,7 +493,7 @@ export function ExternalPage() {
   cmdRef.current = (command, value) => {
     switch (command) {
       case 'start': {
-        const app = apps.find((a) => a.bundleId === appId) ?? pickAppFor(apps, parsed.ok ? parsed.provider : undefined);
+        const app = apps.find((a) => a.bundleId === appId) ?? pickAppFor(apps, parsed.ok ? parsed.provider : undefined, appHint);
         if (running) break;
         if (app) void startCapture(app.bundleId);
         // Silent no-op before: say why nothing happened.

@@ -76,7 +76,14 @@ export default function ExternalCaptions({
       audio={false}
       video={false}
       connectOptions={{ autoSubscribe: false }}
-      options={{ publishDefaults: { stopMicTrackOnMute: true } }}
+      options={{
+        publishDefaults: { stopMicTrackOnMute: true },
+        // No browser voice processing: with echoCancellation on, WebKit opens the mic through macOS
+        // VoiceProcessingIO, which fights the meeting app's own voice-processed mic (a tester's Teams mic
+        // went silent to the call until WarpTalk quit) and ducks the meeting audio. Nothing is played in
+        // this web view, so there is no echo here to cancel.
+        audioCaptureDefaults: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      }}
       onConnected={onConnected}
       onDisconnected={onDisconnected}
       onError={(e) => onError(e.message)}

@@ -30,7 +30,7 @@
 		<true/>
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>WarpTalk đọc địa chỉ tab Google Meet đang mở để tự hiện nút Start WarpTalk khi bạn vào cuộc họp.</string>
+	<string>WarpTalk đọc địa chỉ tab Google Meet / Microsoft Teams đang mở để tự hiện nút Start WarpTalk khi bạn vào cuộc họp.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>WarpTalk ghi lại âm thanh của ứng dụng họp (Chrome, Zoom, Teams...) để dịch cuộc họp bên ngoài.</string>
 	<key>NSCameraUsageDescription</key>

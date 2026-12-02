@@ -41,6 +41,7 @@ import {
 } from "@/lib/workspace/workspace-routes";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { ProductTour } from "@/components/onboarding/product-tour";
+import { PermissionGate } from "@/components/onboarding/permission-gate";
 import { useOnboardingStore } from "@/stores/onboarding-store";
 import { useWorkspaceTabsStore } from "@/stores/workspace-tabs-store";
 import { useAuthStore } from "@/stores/auth-store";
@@ -640,6 +641,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         {!isAdminRoute && <WorkspaceTabs />}
 
         <ProductTour />
+        {!isAdminRoute && !isLiveMeetingRoute && <PermissionGate />}
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
           {/* A non-scrolling frame around the scrolling main column, so anything pinned to the
