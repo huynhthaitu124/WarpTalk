@@ -125,9 +125,18 @@ pub struct CapturerLease {
     /// Last heartbeat report (proposal B8). `None`: nothing reported yet.
     pub audio_flowing: Option<bool>,
     pub last_audio_at: Option<DateTime<Utc>>,
+    /// Install that holds the lease (`X-WarpTalk-Device`); `None` = unknown (older client).
+    pub device: Option<String>,
 }
 
 impl CapturerLease {
+    /// `user` holds the lease, but on another install: one account signed in on two Macs must
+    /// not capture the same meeting twice. Unknown devices (older clients) never conflict.
+    pub fn held_on_other_device(&self, user: Uuid, device: Option<&str>) -> bool {
+        self.user_id == Some(user)
+            && matches!((self.device.as_deref(), device), (Some(a), Some(b)) if a != b)
+    }
+
     /// When the heartbeat lease runs out (`lease_at + stale_after`); `None` without capturer.
     pub fn expires_at(&self, cfg: &BridgeConfig) -> Option<DateTime<Utc>> {
         self.user_id?;
@@ -302,7 +311,20 @@ mod tests {
             lease_at: Some(t(lease_at)),
             audio_flowing: flowing,
             last_audio_at: last_audio.map(t),
+            device: None,
         }
+    }
+
+    #[test]
+    fn other_device_only_when_both_known_and_different() {
+        let u = Uuid::nil();
+        let mut l = lease(0, Some(true), Some(0));
+        assert!(!l.held_on_other_device(u, Some("a")));
+        l.device = Some("a".into());
+        assert!(!l.held_on_other_device(u, Some("a")));
+        assert!(!l.held_on_other_device(u, None));
+        assert!(l.held_on_other_device(u, Some("b")));
+        assert!(!l.held_on_other_device(Uuid::from_u128(7), Some("b")));
     }
 
     #[test]
@@ -343,6 +365,7 @@ mod tests {
             lease_at: None,
             audio_flowing: None,
             last_audio_at: None,
+            device: None,
         };
         assert!(!l.is_stale(t(1000), &BridgeConfig::default()));
     }

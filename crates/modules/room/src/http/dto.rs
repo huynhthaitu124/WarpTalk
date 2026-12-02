@@ -172,6 +172,8 @@ pub struct BridgeDto {
     pub join_url: Option<String>,
     pub capturer_user_id: Option<UserId>,
     pub capturer_lease_at: Option<DateTime<Utc>>,
+    /// Install that holds the capturer seat (`X-WarpTalk-Device`); `null` for old clients.
+    pub capturer_device: Option<String>,
     pub audio_flowing: Option<bool>,
     pub last_audio_at: Option<DateTime<Utc>>,
     pub audio_mode: &'static str,
@@ -191,6 +193,7 @@ impl BridgeDto {
             meeting_code: b.meeting_code,
             join_url: b.join_url,
             capturer_user_id: b.lease.user_id.map(Into::into),
+            capturer_device: b.lease.device.clone(),
             capturer_lease_at: b.lease.lease_at,
             audio_flowing: b.lease.audio_flowing,
             last_audio_at: b.lease.last_audio_at,

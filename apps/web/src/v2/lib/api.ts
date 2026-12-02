@@ -31,8 +31,27 @@ function url(path: string, query?: Query) {
   return `${apiUrl(path)}${s ? `?${s}` : ''}`;
 }
 
+let cachedDeviceId: string | null = null;
+/**
+ * Stable per-install id sent as `X-WarpTalk-Device`, so the server can tell one account's two Macs apart
+ * (only one of them may capture a meeting). Falls back to a per-load id when storage is unavailable.
+ */
+export function deviceId(): string {
+  if (cachedDeviceId) return cachedDeviceId;
+  const fresh = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+  try {
+    const stored = localStorage.getItem('warptalk.deviceId');
+    if (stored && /^[A-Za-z0-9-]{1,64}$/.test(stored)) return (cachedDeviceId = stored);
+    const id = fresh();
+    localStorage.setItem('warptalk.deviceId', id);
+    return (cachedDeviceId = id);
+  } catch {
+    return (cachedDeviceId = fresh());
+  }
+}
+
 async function send(path: string, o: Omit<Opts<undefined>, 'schema'>, token: string | null) {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = { 'x-warptalk-device': deviceId() };
   if (o.body !== undefined) headers['content-type'] = 'application/json';
   if (token) headers.authorization = `Bearer ${token}`;
   return fetch(url(path, o.query), {

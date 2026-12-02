@@ -258,9 +258,23 @@ fn bridge_state(s: &AppState, room: RoomRecord) -> AppResult<Json<BridgeStateRes
         .ok_or_else(|| AppError::internal("bridge room without bridge state"))
 }
 
+/// Per-install id the apps send as `X-WarpTalk-Device`; anything malformed is ignored.
+fn device_id(headers: &axum::http::HeaderMap) -> Option<String> {
+    let v = headers.get("x-warptalk-device")?.to_str().ok()?.trim();
+    (!v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        .then(|| v.to_owned())
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct TakeoverQuery {
+    #[serde(default)]
+    pub force: Option<String>,
+}
+
 pub async fn bridge_claim(
     State(s): State<AppState>,
     auth: AuthUser,
+    headers: axum::http::HeaderMap,
     Json(req): Json<ClaimBridgeRequest>,
 ) -> AppResult<(StatusCode, Json<ClaimBridgeResponse>)> {
     let out = s
@@ -280,6 +294,7 @@ pub async fn bridge_claim(
                 settings: SettingsRequest::patch(req.settings, None),
                 invited_emails: req.invited_emails,
                 utc_offset_minutes: req.utc_offset_minutes,
+                device: device_id(&headers),
             },
         )
         .await?;
@@ -302,14 +317,17 @@ pub async fn bridge_heartbeat(
     State(s): State<AppState>,
     auth: AuthUser,
     Path(id): Path<RoomId>,
+    headers: axum::http::HeaderMap,
     body: Option<Json<HeartbeatRequest>>,
 ) -> AppResult<Json<BridgeStateResponse>> {
     let b = body.map(|Json(b)| b).unwrap_or_default();
+    let device = device_id(&headers);
     let room = s
         .service
         .bridge_heartbeat(
             id,
             auth.user_id(),
+            device.as_deref(),
             b.audio_flowing.unwrap_or(true),
             b.last_audio_at,
         )
@@ -321,8 +339,15 @@ pub async fn bridge_takeover(
     State(s): State<AppState>,
     auth: AuthUser,
     Path(id): Path<RoomId>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<TakeoverQuery>,
 ) -> AppResult<Json<BridgeStateResponse>> {
-    let room = s.service.bridge_takeover(id, auth.user_id()).await?;
+    let force = matches!(q.force.as_deref(), Some("1" | "true"));
+    let device = device_id(&headers);
+    let room = s
+        .service
+        .bridge_takeover(id, auth.user_id(), device.as_deref(), force)
+        .await?;
     bridge_state(&s, room)
 }
 
@@ -330,8 +355,13 @@ pub async fn bridge_release(
     State(s): State<AppState>,
     auth: AuthUser,
     Path(id): Path<RoomId>,
+    headers: axum::http::HeaderMap,
 ) -> AppResult<Json<BridgeStateResponse>> {
-    let room = s.service.bridge_release(id, auth.user_id()).await?;
+    let device = device_id(&headers);
+    let room = s
+        .service
+        .bridge_release(id, auth.user_id(), device.as_deref())
+        .await?;
     bridge_state(&s, room)
 }
 

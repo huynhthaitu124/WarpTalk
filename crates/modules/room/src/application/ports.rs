@@ -298,6 +298,8 @@ pub struct NewBridgeRoom {
     pub listen_language: Option<String>,
     /// Options applied only when this claim creates the room.
     pub settings: RoomSettings,
+    /// Caller's install (`X-WarpTalk-Device`); recorded when the caller becomes capturer.
+    pub device: Option<String>,
     pub now: DateTime<Utc>,
 }
 
@@ -493,22 +495,29 @@ pub trait RoomRepo: Send + Sync {
         &self,
         room: RoomId,
         user: UserId,
+        device: Option<&str>,
         hb: Heartbeat,
         now: DateTime<Utc>,
     ) -> AppResult<RoomRecord>;
     /// Reassign the capturer: allowed when stale, when none, by the current capturer or the host.
+    /// Same account on another device: 409 `CAPTURER_OTHER_DEVICE` unless `force` or stale.
     async fn bridge_takeover(
         &self,
         room: RoomId,
         caller: Caller,
+        device: Option<&str>,
+        force: bool,
         cfg: BridgeConfig,
         now: DateTime<Utc>,
     ) -> AppResult<RoomRecord>;
     /// Current capturer or host clears the capturer immediately (idempotent when there is none).
+    /// A no-op when the same account captures on another device with a fresh lease.
     async fn bridge_release(
         &self,
         room: RoomId,
         caller: Caller,
+        device: Option<&str>,
+        cfg: BridgeConfig,
         now: DateTime<Utc>,
     ) -> AppResult<RoomRecord>;
     /// Host or current capturer. Text to voice is refused while translation runs.

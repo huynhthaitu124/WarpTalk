@@ -85,7 +85,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 accessToken: try r.string("accessToken"), backendUrl: r.optString("backendUrl"),
                 heartbeatIntervalSeconds: r.optDouble("heartbeatIntervalSeconds") ?? 15,
                 listenLanguage: r.optString("listenLanguage"), dubOutputDeviceUid: r.optString("dubOutputDeviceUid"),
-                captureBackend: backend, nativeOverlayCaptions: r.optBool("nativeOverlayCaptions") ?? false))
+                captureBackend: backend, nativeOverlayCaptions: r.optBool("nativeOverlayCaptions") ?? false,
+                deviceId: r.optString("deviceId")))
             return capture.status()
         case "stopExternalCapture":
             await capture.stop()

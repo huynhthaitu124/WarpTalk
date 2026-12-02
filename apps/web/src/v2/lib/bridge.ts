@@ -82,7 +82,9 @@ export function useClaimBridge() {
 export function useBridgeTakeover(roomId: string | undefined) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api(`/translation-rooms/${roomId}/bridge/capturer/takeover`, { method: 'POST', schema: bridgeStateResponse }),
+    /** `force` moves the seat from this account's other Mac (server: 409 CAPTURER_OTHER_DEVICE otherwise). */
+    mutationFn: (o?: { force?: boolean }) =>
+      api(`/translation-rooms/${roomId}/bridge/capturer/takeover`, { method: 'POST', schema: bridgeStateResponse, query: { force: o?.force ? 1 : undefined } }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['room', roomId] }),
   });
 }

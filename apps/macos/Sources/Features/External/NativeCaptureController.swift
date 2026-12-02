@@ -43,6 +43,8 @@ struct StartCaptureParams {
     /// Voice mode only: also decode the listener's own `captions` packets and feed the overlay (default false: the web app
     /// mirrors captions through `pushOverlayCaption`, enabling both would show every line twice).
     var nativeOverlayCaptions: Bool = false
+    /// Per-install id from the web view (`X-WarpTalk-Device`); nil for older web bundles.
+    var deviceId: String? = nil
 }
 
 struct BridgeError: LocalizedError {
@@ -129,7 +131,7 @@ final class NativeCaptureController {
         params = p
         lastError = nil
         setState(.starting)
-        let api = NativeAPI(baseURL: p.backendUrl ?? defaultBackendURL(), accessToken: p.accessToken)
+        let api = NativeAPI(baseURL: p.backendUrl ?? defaultBackendURL(), accessToken: p.accessToken, deviceId: p.deviceId)
         self.api = api
 
         do {

@@ -211,10 +211,16 @@ export function OverlayPage() {
       const p = pillRef.current?.getBoundingClientRect();
       if (!p) return;
       const cx = p.left + p.width / 2;
-      let x0 = cx - 212, x1 = cx + 212, y1 = p.bottom + 8;
+      const rect = (x0: number, y0: number, x1: number, y1: number) =>
+        [x0, y0, x1 - x0, y1 - y0].map((n) => Math.round(n)).join(',');
+      // Separate rects, not their bounding box: the box spans the card's width at the pill's height,
+      // which blocked clicks on the meeting app left and right of the pill.
+      // Pill's target width (not the mid-animation box) at the hover scale, plus a small margin.
+      const half = ((wide ? 412 : 208) * 1.035) / 2 + 6;
+      const rects = [rect(cx - half, 0, cx + half, p.bottom + 8)];
       const c = open ? cardRef.current?.getBoundingClientRect() : undefined;
-      if (c) { x0 = Math.min(x0, c.left); x1 = Math.max(x1, c.right); y1 = c.bottom + 12; }
-      const v = [x0, 0, x1 - x0, y1].map((n) => Math.round(n)).join(',');
+      if (c) rects.push(rect(c.left - 12, c.top - 8, c.right + 12, c.bottom + 12));
+      const v = rects.join('|');
       if (v !== lastHit.current) { lastHit.current = v; send('hitrect', v); }
     };
     report();
@@ -223,7 +229,7 @@ export function OverlayPage() {
     window.addEventListener('resize', report);
     window.addEventListener('warptalk-native-ready', report);
     return () => { ro.disconnect(); window.removeEventListener('resize', report); window.removeEventListener('warptalk-native-ready', report); };
-  }, [open]);
+  }, [open, wide]);
 
   // Native app: real refracting glass (NSGlassEffectView) is drawn under the transparent page, so tell it
   // where the pill and card are every frame (they animate). Sent only when something changed.

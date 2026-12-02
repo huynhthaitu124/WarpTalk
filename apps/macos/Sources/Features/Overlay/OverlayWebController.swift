@@ -25,8 +25,9 @@ final class OverlayWebController: NSObject, WKNavigationDelegate, NSWindowDelega
     static let minCardSize = NSSize(width: 560, height: 220)
     /// Card size; the user drags the grip on the card to change it (kept for the session).
     private(set) var cardSize = OverlayWebController.defaultCardSize
-    /// Interactive area in page coordinates (top-left origin, points). Default: roughly the wide pill.
-    private var hitRect = NSRect(x: (OverlayWebController.defaultCardSize.width - 400) / 2, y: 0, width: 400, height: 60)
+    /// Interactive areas in page coordinates (top-left origin, points): the pill, plus the card when open.
+    /// Default: roughly the wide pill.
+    private var hitRects = [NSRect(x: (OverlayWebController.defaultCardSize.width - 400) / 2, y: 0, width: 400, height: 60)]
     private var pointerInside = false
     /// Where the user dragged the pill to, relative to its home (top centre). Zero = home.
     private var dragOffset = NSPoint.zero
@@ -83,11 +84,16 @@ final class OverlayWebController: NSObject, WKNavigationDelegate, NSWindowDelega
         if on { panel?.makeKey() }
     }
 
-    /// The page's interactive area ("x,y,w,h" in page points).
+    /// The page's interactive areas ("x,y,w,h|x,y,w,h" in page points). Kept separate, not unioned, so the
+    /// empty space beside the pill stays click-through while the card is open.
     func setHitRect(_ value: String) {
-        let n = value.split(separator: ",").compactMap { Double($0) }
-        guard n.count == 4, n.allSatisfy(\.isFinite) else { return }
-        hitRect = NSRect(x: n[0], y: n[1], width: n[2], height: n[3])
+        let rects = value.split(separator: "|").compactMap { part -> NSRect? in
+            let n = part.split(separator: ",").compactMap { Double($0) }
+            guard n.count == 4, n.allSatisfy(\.isFinite) else { return nil }
+            return NSRect(x: n[0], y: n[1], width: n[2], height: n[3])
+        }
+        guard !rects.isEmpty else { return }
+        hitRects = rects
         updatePointer()
     }
 
@@ -173,7 +179,7 @@ final class OverlayWebController: NSObject, WKNavigationDelegate, NSWindowDelega
         let m = NSEvent.mouseLocation
         let f = panel.frame
         let p = NSPoint(x: m.x - f.minX, y: f.maxY - m.y)            // page coordinates, top-left origin
-        let inside = f.contains(m) && hitRect.insetBy(dx: -4, dy: -4).contains(p)
+        let inside = f.contains(m) && hitRects.contains { $0.insetBy(dx: -4, dy: -4).contains(p) }
         if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
         if inside != pointerInside {
             pointerInside = inside

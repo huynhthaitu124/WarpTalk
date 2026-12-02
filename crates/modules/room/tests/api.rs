@@ -95,6 +95,18 @@ impl Ctx {
         u: UserId,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        self.call_on(m, uri, u, None, body).await
+    }
+
+    /// Like `call`, from the install `device` (`X-WarpTalk-Device`).
+    async fn call_on(
+        &self,
+        m: Method,
+        uri: &str,
+        u: UserId,
+        device: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let token = self
             .keys
             .issue_access(u, Uuid::new_v4(), false, chrono::Utc::now())
@@ -104,6 +116,9 @@ impl Ctx {
             .method(m)
             .uri(uri)
             .header("authorization", format!("Bearer {token}"));
+        if let Some(d) = device {
+            b = b.header("x-warptalk-device", d);
+        }
         let body = match body {
             Some(v) => {
                 b = b.header("content-type", "application/json");
@@ -894,6 +909,85 @@ async fn bridge_heartbeat_keeps_lease() {
     // body is optional (older clients)
     let (st, _) = c.call(Method::POST, &hb, u[0], None).await;
     assert_eq!(st, StatusCode::OK);
+}
+
+/// One account on two Macs in the same meeting: the second Mac stays a viewer, its heartbeat and
+/// release do not touch the first Mac's seat, and only an explicit forced takeover moves it.
+#[tokio::test]
+async fn bridge_same_account_other_device_is_not_a_second_capturer() {
+    let clock = Arc::new(FixedClock::new(
+        chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap(),
+    ));
+    let Some(c) = ctx_with(clock.clone()).await else {
+        return;
+    };
+    let (ws, u) = members(&c, 1);
+    let body = claim_body(ws, &meet_code());
+    let (st, v) = c
+        .call_on(Method::POST, CLAIM, u[0], Some("mac-a"), Some(body.clone()))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let room = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(v["bridge"]["capturerDevice"], "mac-a", "{v}");
+    let hb = bridge_uri(&room, "capturer/heartbeat");
+    let take = bridge_uri(&room, "capturer/takeover");
+    let release = bridge_uri(&room, "capturer/release");
+
+    advance(&clock, 5);
+    let (st, v) = c
+        .call_on(Method::POST, CLAIM, u[0], Some("mac-b"), Some(body.clone()))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["bridgeRole"], "viewer", "{v}");
+    assert_eq!(v["bridge"]["capturerDevice"], "mac-a");
+
+    let code = |v: &Value| v["code"].as_str().unwrap_or_default().to_owned();
+    let (st, v) = c
+        .call_on(Method::POST, &hb, u[0], Some("mac-b"), None)
+        .await;
+    assert_eq!(
+        (st, code(&v)),
+        (StatusCode::CONFLICT, "CAPTURER_OTHER_DEVICE".into())
+    );
+    let (st, v) = c
+        .call_on(Method::POST, &take, u[0], Some("mac-b"), None)
+        .await;
+    assert_eq!(
+        (st, code(&v)),
+        (StatusCode::CONFLICT, "CAPTURER_OTHER_DEVICE".into())
+    );
+    // stopping on mac-b leaves mac-a capturing
+    let (st, v) = c
+        .call_on(Method::POST, &release, u[0], Some("mac-b"), None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["capturerDevice"], "mac-a", "{v}");
+    let (st, _) = c
+        .call_on(Method::POST, &hb, u[0], Some("mac-a"), None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    // old clients without a device id keep working on the same seat
+    let (st, _) = c.call(Method::POST, &hb, u[0], None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, v) = c
+        .call_on(
+            Method::POST,
+            &format!("{take}?force=1"),
+            u[0],
+            Some("mac-b"),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["capturerDevice"], "mac-b", "{v}");
+    let (st, v) = c
+        .call_on(Method::POST, &hb, u[0], Some("mac-a"), None)
+        .await;
+    assert_eq!(
+        (st, code(&v)),
+        (StatusCode::CONFLICT, "CAPTURER_OTHER_DEVICE".into())
+    );
 }
 
 /// A claimed room whose app never heartbeated (backend unreachable, stack booting) survives the

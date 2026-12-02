@@ -102,6 +102,7 @@ export const bridgeState = z.object({
   joinUrl: z.string().nullable().optional(),
   capturerUserId: uuid.nullable().optional(),
   capturerLeaseAt: ts.nullable().optional(),
+  capturerDevice: z.string().nullable().optional(),
   audioFlowing: z.boolean().nullable().optional(),
   lastAudioAt: ts.nullable().optional(),
   audioMode: z.string(),

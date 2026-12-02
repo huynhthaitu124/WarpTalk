@@ -48,6 +48,8 @@ pub struct ClaimBridge {
     pub invited_emails: Option<Vec<String>>,
     /// Caller's UTC offset in minutes (east positive) for the default desktop title.
     pub utc_offset_minutes: Option<i32>,
+    /// Caller's install id (`X-WarpTalk-Device`), so one account on two Macs is not two capturers.
+    pub device: Option<String>,
 }
 
 pub struct CreateRoom {
@@ -811,6 +813,7 @@ impl RoomService {
                     requires_approval: false,
                     ..RoomSettings::default()
                 }),
+                device: req.device.clone(),
                 now: self.clock.now(),
             };
             match self.repo.claim_bridge(new, self.bridge).await {
@@ -838,6 +841,7 @@ impl RoomService {
         &self,
         id: RoomId,
         user: UserId,
+        device: Option<&str>,
         audio_flowing: bool,
         last_audio_at: Option<DateTime<Utc>>,
     ) -> AppResult<RoomRecord> {
@@ -846,6 +850,7 @@ impl RoomService {
             .bridge_heartbeat(
                 id,
                 user,
+                device,
                 Heartbeat {
                     audio_flowing,
                     last_audio_at,
@@ -855,17 +860,31 @@ impl RoomService {
             .await
     }
 
-    pub async fn bridge_takeover(&self, id: RoomId, user: UserId) -> AppResult<RoomRecord> {
+    /// `force` moves the seat from the same account's other device (explicit "capture here").
+    pub async fn bridge_takeover(
+        &self,
+        id: RoomId,
+        user: UserId,
+        device: Option<&str>,
+        force: bool,
+    ) -> AppResult<RoomRecord> {
         let (_, caller) = self.access(id, user).await?;
         self.repo
-            .bridge_takeover(id, caller, self.bridge, self.clock.now())
+            .bridge_takeover(id, caller, device, force, self.bridge, self.clock.now())
             .await
     }
 
     /// Capturer or host gives up the capturer seat immediately.
-    pub async fn bridge_release(&self, id: RoomId, user: UserId) -> AppResult<RoomRecord> {
+    pub async fn bridge_release(
+        &self,
+        id: RoomId,
+        user: UserId,
+        device: Option<&str>,
+    ) -> AppResult<RoomRecord> {
         let (_, caller) = self.access(id, user).await?;
-        self.repo.bridge_release(id, caller, self.clock.now()).await
+        self.repo
+            .bridge_release(id, caller, device, self.bridge, self.clock.now())
+            .await
     }
 
     /// Server clock, for `serverTime` in responses.

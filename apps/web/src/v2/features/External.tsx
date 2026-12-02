@@ -4,7 +4,7 @@ import { Broadcast as Cast, Microphone as Mic, Play, ArrowsClockwise as RefreshC
 import {
   Alert, Badge, Button, EmptyState, Field, Input, PageHeader, Select, StatusPill, Switch, useToast,
 } from '@v2/ui';
-import { ApiError } from '@v2/lib/api';
+import { ApiError, deviceId } from '@v2/lib/api';
 import { useAuth, useProfile } from '@v2/lib/auth';
 import { useWorkspace } from '@v2/lib/workspace';
 import { useEndMeeting, useMeetingJoin, useRoom, useUpdateMyLanguages } from '@v2/lib/queries';
@@ -126,7 +126,9 @@ export function ExternalPage() {
 
   const r = room.data;
   const bridge = r?.bridge;
-  const isCapturer = !!bridge && bridge.capturerUserId === userId;
+  /** Same account capturing on another Mac (one account, two machines in the same meeting). */
+  const onOtherDevice = !!bridge && bridge.capturerUserId === userId && !!bridge.capturerDevice && bridge.capturerDevice !== deviceId();
+  const isCapturer = !!bridge && bridge.capturerUserId === userId && !onOtherDevice;
   /** After a release nobody holds the lease: this machine may capture again (it takes the role first). */
   const canCapture = isCapturer || (!!bridge && !bridge.capturerUserId);
   const isHost = !!r && (r.effectiveHostId === userId || r.hostId === userId);
@@ -225,6 +227,7 @@ export function ExternalPage() {
         roomId: r.id,
         mode,
         accessToken,
+        deviceId: deviceId(),
         heartbeatIntervalSeconds: claimInfo?.heartbeatIntervalSeconds,
         ...(mode === 'voice' ? { listenLanguage: listen, dubOutputDeviceUid: dubDevice || undefined } : {}),
       });
@@ -581,6 +584,8 @@ export function ExternalPage() {
         return { hint: 'A capture is already running in the desktop app.', actions: [act('sync', 'Sync status', () => { dismissError(e.code); void native?.captureStatus().then(apply); })] };
       case 'NOT_CAPTURER':
         return { hint: 'The server says another device or account holds the capturer seat of this meeting. Take it over if this machine should capture.', actions: [act('takeover', 'Take over and start', () => { dismissError(e.code); void takeover.mutateAsync().then(() => startCapture()).catch((x) => setActionError({ code: errCode(x), message: errMsg(x) })); })] };
+      case 'CAPTURER_OTHER_DEVICE':
+        return { hint: 'Your account is already capturing this meeting on another Mac. Two Macs on one account fight over the seat and both transcripts break. Stop it there, or move capture to this Mac.', actions: [act('force', 'Capture on this Mac instead', () => { dismissError(e.code); void takeover.mutateAsync({ force: true }).then(() => startCapture()).catch((x) => setActionError({ code: errCode(x), message: errMsg(x) })); })] };
       case 'LEASE_LOST':
         return { hint: 'Another machine took over the capturer role. Use "Take over capture" if this is the machine that should listen.', actions: [act('room', 'Refresh room', () => { dismissError(e.code); void room.refetch(); })] };
       case 'AUTH_EXPIRED':
@@ -735,15 +740,21 @@ export function ExternalPage() {
                         <KeyValue label="Server audio flag" testId="bridge-audio-flag">{bridge.audioFlowing == null ? 'Unknown' : bridge.audioFlowing ? 'Audio flowing' : 'No audio'}</KeyValue>
                       </dl>
                       {!isCapturer && (
+                        onOtherDevice && !stale ? (
+                          <Alert tone="warning" title="Your account is capturing this meeting on another Mac" data-testid="capturer-other-device">
+                            This Mac is a viewer. Use one account per Mac: two Macs on the same account fight over the capturer seat and the transcript breaks. Stop capture on the other Mac, or move it here.
+                          </Alert>
+                        ) : (
                         <Alert tone={stale ? 'warning' : 'info'} title={stale ? 'The capturer looks inactive' : 'Someone else is capturing this meeting'}>
                           {stale
                             ? 'Its last heartbeat is older than the lease, so you can take over capture.'
                             : 'You are a viewer: captions appear here. Only take over if the capturer left; the server refuses while their heartbeat is fresh.'}
                         </Alert>
+                        )
                       )}
                       {!isCapturer && !!bridge?.capturerUserId && !roomTerminal && (
                         <div className="flex flex-wrap items-center gap-2">
-                          <Button variant={stale ? 'primary' : 'secondary'} loading={takeover.isPending} onClick={() => takeover.mutate()}><Users className="size-4" aria-hidden />Take over capture</Button>
+                          <Button variant={stale ? 'primary' : 'secondary'} loading={takeover.isPending} onClick={() => takeover.mutate({ force: onOtherDevice })}><Users className="size-4" aria-hidden />{onOtherDevice ? 'Capture on this Mac instead' : 'Take over capture'}</Button>
                         </div>
                       )}
                       {takeover.isError && <Alert tone="danger" title="Could not take over">{errMsg(takeover.error)}{errCode(takeover.error) ? ` (${errCode(takeover.error)})` : ''}</Alert>}

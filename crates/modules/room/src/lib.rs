@@ -46,6 +46,11 @@ pub const MIGRATIONS: ModuleMigrations = ModuleMigrations {
             name: "room_invitations",
             sql: include_str!("../migrations/0003_room_invitations.sql"),
         },
+        Migration {
+            version: 4,
+            name: "bridge_capturer_device",
+            sql: include_str!("../migrations/0004_bridge_capturer_device.sql"),
+        },
     ],
 };
 

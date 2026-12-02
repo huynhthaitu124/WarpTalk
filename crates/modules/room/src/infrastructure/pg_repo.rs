@@ -73,7 +73,7 @@ const ROOM_COLS: &str = "r.id, r.workspace_id, r.host_id, r.active_host_id, r.ti
     EXISTS (SELECT 1 FROM translation_room.translation_room_sessions s \
             WHERE s.translation_room_id = r.id AND s.status = 'ACTIVE') AS has_active_session, \
     r.translation_room_type, r.bridge_provider, r.bridge_meeting_code, r.bridge_join_url, \
-    r.bridge_capturer_user_id, r.bridge_capturer_lease_at, \
+    r.bridge_capturer_user_id, r.bridge_capturer_lease_at, r.bridge_capturer_device, \
     r.bridge_audio_flowing, r.bridge_last_audio_at, r.bridge_audio_mode, r.bridge_epoch";
 
 #[derive(sqlx::FromRow)]
@@ -100,6 +100,7 @@ struct RoomRow {
     bridge_join_url: Option<String>,
     bridge_capturer_user_id: Option<Uuid>,
     bridge_capturer_lease_at: Option<DateTime<Utc>>,
+    bridge_capturer_device: Option<String>,
     bridge_audio_flowing: Option<bool>,
     bridge_last_audio_at: Option<DateTime<Utc>>,
     bridge_audio_mode: String,
@@ -128,6 +129,7 @@ impl RoomRow {
                     lease_at: self.bridge_capturer_lease_at,
                     audio_flowing: self.bridge_audio_flowing,
                     last_audio_at: self.bridge_last_audio_at,
+                    device: self.bridge_capturer_device.clone(),
                 },
                 audio_mode: AudioMode::parse(&self.bridge_audio_mode).unwrap_or(AudioMode::Voice),
                 epoch: self.bridge_epoch,
@@ -580,22 +582,31 @@ fn bridge_of(room: &RoomRecord) -> AppResult<&BridgeState> {
     })
 }
 
+fn other_device() -> AppError {
+    AppError::conflict(
+        "CAPTURER_OTHER_DEVICE",
+        "This account is already capturing this meeting on another device.",
+    )
+}
+
 /// Make `user` the capturer: new lease, epoch + 1, audio assumed flowing until reported otherwise.
 async fn assign_capturer(
     conn: &mut PgConnection,
     room: RoomId,
     user: UserId,
+    device: Option<&str>,
     now: DateTime<Utc>,
 ) -> AppResult<()> {
     sqlx::query(
         "UPDATE translation_room.translation_rooms SET bridge_capturer_user_id = $2, \
          bridge_capturer_since = $3, bridge_capturer_lease_at = $3, bridge_audio_flowing = true, \
-         bridge_last_audio_at = $3, bridge_epoch = bridge_epoch + 1, updated_at = $3, updated_by = $2 \
-         WHERE id = $1",
+         bridge_last_audio_at = $3, bridge_epoch = bridge_epoch + 1, updated_at = $3, updated_by = $2, \
+         bridge_capturer_device = $4 WHERE id = $1",
     )
     .bind(room.as_uuid())
     .bind(user.as_uuid())
     .bind(now)
+    .bind(device)
     .execute(conn)
     .await
     .map_err(map_sqlx_error)?;
@@ -605,13 +616,20 @@ async fn assign_capturer(
 /// The current capturer claims again or takes over from itself: it is (re)starting capture, so
 /// renew the lease AND the audio grace window. Renewing only `lease_at` left a capturer whose last
 /// capture failed (heartbeats reporting no audio) stale, so it could never restart.
-async fn refresh_lease(conn: &mut PgConnection, room: RoomId, now: DateTime<Utc>) -> AppResult<()> {
+async fn refresh_lease(
+    conn: &mut PgConnection,
+    room: RoomId,
+    device: Option<&str>,
+    now: DateTime<Utc>,
+) -> AppResult<()> {
     sqlx::query(
         "UPDATE translation_room.translation_rooms SET bridge_capturer_lease_at = $2, \
-         bridge_audio_flowing = true, bridge_last_audio_at = $2 WHERE id = $1",
+         bridge_audio_flowing = true, bridge_last_audio_at = $2, \
+         bridge_capturer_device = COALESCE($3, bridge_capturer_device) WHERE id = $1",
     )
     .bind(room.as_uuid())
     .bind(now)
+    .bind(device)
     .execute(conn)
     .await
     .map_err(map_sqlx_error)?;
@@ -1581,11 +1599,7 @@ impl RoomRepo for PgRoomRepo {
         tx.commit().await.map_err(map_sqlx_error)?;
         Ok(m)
     }
-    async fn claim_bridge(
-        &self,
-        new: NewBridgeRoom,
-        _cfg: BridgeConfig,
-    ) -> AppResult<ClaimOutcome> {
+    async fn claim_bridge(&self, new: NewBridgeRoom, cfg: BridgeConfig) -> AppResult<ClaimOutcome> {
         let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
         // Serialise concurrent claims of the same meeting so the loser sees the winner's row.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -1656,13 +1670,22 @@ impl RoomRepo for PgRoomRepo {
                 rec = lock_room(&mut tx, id).await?;
             }
             let lease = &bridge_of(&rec)?.lease;
+            let device = new.device.as_deref();
             let is_capturer = match lease.user_id {
                 None => {
-                    assign_capturer(&mut tx, id, new.creator, new.now).await?;
+                    assign_capturer(&mut tx, id, new.creator, device, new.now).await?;
                     true
                 }
+                // Same account on another Mac that is still capturing: this one stays a viewer.
+                Some(u)
+                    if u == new.creator.as_uuid()
+                        && lease.held_on_other_device(u, device)
+                        && !lease.is_stale(new.now, &cfg) =>
+                {
+                    false
+                }
                 Some(u) if u == new.creator.as_uuid() => {
-                    refresh_lease(&mut tx, id, new.now).await?;
+                    refresh_lease(&mut tx, id, device, new.now).await?;
                     true
                 }
                 Some(_) => false,
@@ -1758,7 +1781,7 @@ impl RoomRepo for PgRoomRepo {
             .await
             .map_err(map_sqlx_error)?;
         }
-        assign_capturer(&mut tx, new.id, new.creator, new.now).await?;
+        assign_capturer(&mut tx, new.id, new.creator, new.device.as_deref(), new.now).await?;
         let room = fetch_room(&mut tx, new.id)
             .await?
             .ok_or_else(|| AppError::internal("room vanished after insert"))?;
@@ -1801,6 +1824,7 @@ impl RoomRepo for PgRoomRepo {
         &self,
         room: RoomId,
         user: UserId,
+        device: Option<&str>,
         hb: Heartbeat,
         now: DateTime<Utc>,
     ) -> AppResult<RoomRecord> {
@@ -1814,6 +1838,9 @@ impl RoomRepo for PgRoomRepo {
                 "You are not the capturer of this bridge room.",
             ));
         }
+        if state.lease.held_on_other_device(user.as_uuid(), device) {
+            return Err(other_device());
+        }
         let reported = hb.last_audio_at.map(|t| t.min(now));
         let last_audio = if hb.audio_flowing {
             Some(reported.unwrap_or(now))
@@ -1822,12 +1849,14 @@ impl RoomRepo for PgRoomRepo {
         };
         sqlx::query(
             "UPDATE translation_room.translation_rooms SET bridge_capturer_lease_at = $2, \
-             bridge_audio_flowing = $3, bridge_last_audio_at = $4 WHERE id = $1",
+             bridge_audio_flowing = $3, bridge_last_audio_at = $4, \
+             bridge_capturer_device = COALESCE($5, bridge_capturer_device) WHERE id = $1",
         )
         .bind(room.as_uuid())
         .bind(now)
         .bind(hb.audio_flowing)
         .bind(last_audio)
+        .bind(device)
         .execute(&mut *tx)
         .await
         .map_err(map_sqlx_error)?;
@@ -1842,6 +1871,8 @@ impl RoomRepo for PgRoomRepo {
         &self,
         room: RoomId,
         caller: Caller,
+        device: Option<&str>,
+        force: bool,
         cfg: BridgeConfig,
         now: DateTime<Utc>,
     ) -> AppResult<RoomRecord> {
@@ -1850,8 +1881,15 @@ impl RoomRepo for PgRoomRepo {
         let state = bridge_of(&rec)?;
         ensure_open(&rec)?;
         let me = caller.user.as_uuid();
-        if state.lease.user_id == Some(me) {
-            refresh_lease(&mut tx, room, now).await?;
+        if state.lease.held_on_other_device(me, device) {
+            // Same account, other Mac: only an explicit takeover (or a dead lease) moves it here.
+            // New epoch, so the other Mac's heartbeat and stand-in seat stop being current.
+            if !force && !state.lease.is_stale(now, &cfg) {
+                return Err(other_device());
+            }
+            assign_capturer(&mut tx, room, caller.user, device, now).await?;
+        } else if state.lease.user_id == Some(me) {
+            refresh_lease(&mut tx, room, device, now).await?;
         } else {
             let is_host = caller.user == rec.effective_host() || caller.user == rec.host_id;
             if !(is_host || state.lease.user_id.is_none() || state.lease.is_stale(now, &cfg)) {
@@ -1860,7 +1898,7 @@ impl RoomRepo for PgRoomRepo {
                     "Another participant is currently capturing this meeting.",
                 ));
             }
-            assign_capturer(&mut tx, room, caller.user, now).await?;
+            assign_capturer(&mut tx, room, caller.user, device, now).await?;
         }
         let out = fetch_room(&mut tx, room)
             .await?
@@ -1917,12 +1955,23 @@ impl RoomRepo for PgRoomRepo {
         &self,
         room: RoomId,
         caller: Caller,
+        device: Option<&str>,
+        cfg: BridgeConfig,
         now: DateTime<Utc>,
     ) -> AppResult<RoomRecord> {
         let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;
         let rec = lock_room(&mut tx, room).await?;
         let state = bridge_of(&rec)?;
         ensure_open(&rec)?;
+        // Stopping on one Mac must not cut the capture that runs on the account's other Mac.
+        if state
+            .lease
+            .held_on_other_device(caller.user.as_uuid(), device)
+            && !state.lease.is_stale(now, &cfg)
+        {
+            tx.commit().await.map_err(map_sqlx_error)?;
+            return Ok(rec);
+        }
         let is_host = caller.user == rec.effective_host() || caller.user == rec.host_id;
         let is_capturer = state.lease.user_id == Some(caller.user.as_uuid());
         if !(is_host || is_capturer) {
@@ -1936,7 +1985,7 @@ impl RoomRepo for PgRoomRepo {
                 "UPDATE translation_room.translation_rooms SET bridge_capturer_user_id = NULL, \
                  bridge_capturer_since = NULL, bridge_capturer_lease_at = NULL, \
                  bridge_audio_flowing = NULL, bridge_last_audio_at = NULL, \
-                 bridge_epoch = bridge_epoch + 1, updated_at = $2, updated_by = $3 WHERE id = $1",
+                 bridge_capturer_device = NULL, bridge_epoch = bridge_epoch + 1, updated_at = $2, updated_by = $3 WHERE id = $1",
             )
             .bind(room.as_uuid())
             .bind(now)

@@ -37,6 +37,8 @@ export interface StartExternalCaptureOptions {
   roomId: string;
   mode: CaptureMode;
   accessToken: string;
+  /** Per-install id (`X-WarpTalk-Device`) native sends on heartbeats, so one account on two Macs is detected. */
+  deviceId?: string;
   backendUrl?: string;
   heartbeatIntervalSeconds?: number;
   listenLanguage?: string;

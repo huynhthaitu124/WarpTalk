@@ -66,10 +66,13 @@ final class NativeAPI: @unchecked Sendable {
     private let lock = NSLock()
     private var token: String
     private let session: URLSession
+    /// Web view's per-install id, sent as `X-WarpTalk-Device` so the server can tell one account's two Macs apart.
+    private let deviceId: String?
 
-    init(baseURL: String, accessToken: String, session: URLSession = .shared) {
+    init(baseURL: String, accessToken: String, deviceId: String? = nil, session: URLSession = .shared) {
         self.baseURL = baseURL
         self.token = accessToken
+        self.deviceId = deviceId
         self.session = session
     }
 
@@ -96,6 +99,7 @@ final class NativeAPI: @unchecked Sendable {
         req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization")
+        if let deviceId, !deviceId.isEmpty { req.setValue(deviceId, forHTTPHeaderField: "X-WarpTalk-Device") }
         if let body { req.httpBody = body; req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         return req
     }
