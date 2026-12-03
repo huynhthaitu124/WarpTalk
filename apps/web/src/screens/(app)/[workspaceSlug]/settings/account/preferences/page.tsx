@@ -21,6 +21,7 @@ import type { UpdateUserSettingsRequest } from "@/types/auth";
 import { useAutoSaveQueue } from "@/hooks/use-auto-save";
 import { AutoSaveStatusBadge } from "@/components/features/settings/auto-save-status-badge";
 import { AudioBridgePanel } from "@/components/desktop/audio-bridge-panel";
+import { ProjectFoldersPanel } from "@/components/desktop/project-folders-panel";
 import { parseIntegerInRange } from "@/lib/workspace/settings-validation";
 
 const preferencesSchema = z.object({
@@ -286,6 +287,7 @@ export default function PersonalPreferencesPage() {
           installed on THIS machine and belongs to no account at all.
         */}
         <AudioBridgePanel label={t("audioBridge.label")} />
+        <ProjectFoldersPanel />
 
         {/* Section 3: Meeting Defaults */}
         <div className="flex flex-col gap-3">

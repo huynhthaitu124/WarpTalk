@@ -23,11 +23,31 @@ make open                      # hoặc mở Xcode: scheme WarpTalk > My Mac > R
 Bản nhúng sẵn web (không cần dev server): `make bundle` (chạy `npm run build` ở `apps/web`, yêu cầu Next.js `output: 'export'` -> `apps/web/out`, rồi build với `REQUIRE_WEB_BUNDLE=YES`) hoặc `make run-bundled`. Chi tiết mục 3.
 
 ## 2. Ký (signing)
-- Mặc định ký ad-hoc (`CODE_SIGN_IDENTITY=-`): chạy được, nhưng **macOS có thể hỏi lại quyền Micro/Audio sau mỗi lần build** vì danh tính code đổi.
+- Bản dev mặc định ký ad-hoc (`CODE_SIGN_IDENTITY=-`): chạy được, nhưng **macOS có thể hỏi lại quyền Micro/Audio sau mỗi lần build** vì danh tính code đổi. Bản phát hành (`make release`) ký bằng chứng chỉ cố định, xem mục 2a.
 - Khuyến nghị: `cp Config/Local.xcconfig.example Config/Local.xcconfig`, điền `DEVELOPMENT_TEAM` (Apple ID miễn phí cũng được), chạy lại `make gen`. File này không commit.
 - Bundle id là placeholder `com.example.warptalk`: đổi trong `project.yml` (`PRODUCT_BUNDLE_IDENTIFIER`) nếu cần (nhớ đổi lệnh `tccutil reset` bên dưới).
 - **App Sandbox đang TẮT (chỉ cho demo)** trong `Resources/WarpTalk.entitlements` để Process Tap và liệt kê thiết bị hoạt động không cần thêm entitlement. Info.plist cũng cho phép http/ws thường (`NSAllowsArbitraryLoads`) để nối backend dev. Cả hai phải sửa lại trước khi phát hành; ký Developer ID + notarize là việc sau demo.
 - `ENABLE_USER_SCRIPT_SANDBOXING = NO` (project.yml) vì build phase copy web đọc `../web/out` và ghi vào app bundle.
+
+## 2a. Phát hành + tự cập nhật trong app (Sparkle)
+App bản Release tự kiểm tra bản mới lúc mở và mỗi giờ (menu WarpTalk > "Check for Updates…"), tải về, kiểm chữ ký EdDSA, thay app tại chỗ rồi mở lại. Feed (`SUFeedURL` trong `project.yml`) = `https://github.com/huynhthaitu124/WarpTalk/releases/latest/download/appcast.xml`, tức file `appcast.xml` của **release được đánh dấu Latest**. Code: `Sources/Features/Update/` (bản build trong thư mục build/DerivedData không tự cập nhật). Lúc mở, app cũng đề nghị chuyển vào `/Applications` và đưa các bản WarpTalk khác vào Thùng rác.
+
+**Một lần trên máy phát hành**
+- Khoá EdDSA: `make update-keys` (tạo nếu chưa có, in public key). Public key đã nằm ở `SUPublicEDKey` trong `project.yml`; private key nằm trong login keychain. **Backup**: `build/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys -x <file>` rồi cất file ở nơi an toàn (không commit). Mất khoá = các máy tester không nhận bản cập nhật được nữa (phải cài tay bản có key mới).
+- Chứng chỉ ký cố định: `SIGN_IDENTITY` trong `Makefile` (mặc định chứng chỉ Apple Development team `JQQLND92RJ`, xem `security find-identity -v -p codesigning`). Ký cùng chứng chỉ ⇒ designated requirement không đổi ⇒ quyền Micro / Ghi âm hệ thống được giữ qua các lần cập nhật. Đổi chứng chỉ = tester phải cấp quyền lại một lần.
+
+**Mỗi bản phát hành**
+1. Tăng `MARKETING_VERSION` **và** `CURRENT_PROJECT_VERSION` trong `project.yml` (Sparkle so sánh `CURRENT_PROJECT_VERSION`; không tăng = tester không thấy bản mới).
+2. `make release` → `dist/WarpTalk-<ver>-macos.zip` + `dist/appcast.xml` (đã ký, trỏ tới `releases/download/e2e-<ver>/…`). Lần đầu codesign/sign_update có thể hỏi quyền truy cập keychain: chọn Always Allow.
+3. Đăng release (tag phải là `e2e-<ver>` cho khớp URL trong appcast):
+   ```bash
+   gh release create e2e-<ver> -R huynhthaitu124/WarpTalk --target main --title "WarpTalk <ver>" --notes "..." dist/WarpTalk-<ver>-macos.zip dist/appcast.xml scripts/install-macos.sh scripts/warptalk-setup.sh
+   ```
+4. Release chỉ có server (không có app mới) phải tạo với `--latest=false`, nếu không link `latest/download/appcast.xml` trả 404 và app không thấy cập nhật.
+
+**Chuyển tiếp**: các bản ≤ 0.2.16 chưa có Sparkle và ký ad-hoc, nên tester cài tay bản đầu tiên có Sparkle (qua `install-macos.sh`, sẽ reset quyền một lần vì đổi cách ký). Từ đó trở đi app tự cập nhật. `install-macos.sh` giờ chỉ reset quyền khi designated requirement đổi, và đưa các bản WarpTalk khác vào Thùng rác.
+
+**Thử cập nhật cục bộ**: build hai bản (vd. `MARKETING_VERSION=0.2.90 CURRENT_PROJECT_VERSION=90` rồi `91`), ký bằng `SIGN_IDENTITY`, zip bản 91, `SPARKLE_BIN=build/SourcePackages/artifacts/sparkle/Sparkle/bin bash Scripts/make-appcast.sh <zip> 0.2.91 91 http://localhost:8765/<zip> appcast.xml`, phục vụ bằng `python3 -m http.server 8765`, rồi mở bản 90 với `open -n WarpTalk.app --args -WTUpdateFeedURL http://localhost:8765/appcast.xml` và chọn "Check for Updates…".
 
 ## 3. Web app: URL cấu hình hoặc bản nhúng
 App tải web theo thứ tự, URL đầu tiên trả lời sẽ là origin duy nhất được dùng native bridge:

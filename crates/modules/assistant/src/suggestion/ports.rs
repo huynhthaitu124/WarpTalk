@@ -155,6 +155,8 @@ pub struct KnowledgeQuery {
     pub room_id: RoomId,
     pub query: String,
     pub top_k: u32,
+    /// Workspace documents chosen for this meeting; `None` = all of them.
+    pub document_ids: Option<Vec<uuid::Uuid>>,
 }
 
 /// A grounded passage with enough identity to cite it.

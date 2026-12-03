@@ -9,6 +9,7 @@ import { apiUrl } from './env';
 import { session } from './session';
 import { createSseParser } from './suggestions';
 import { ASK } from './strings';
+import type { LocalSnippet } from './projectContext';
 
 export type AskScope = 'meeting' | 'meeting+docs' | 'workspace';
 export type AskKind = 'ask' | 'recap';
@@ -16,7 +17,8 @@ export const ASK_SCOPES: AskScope[] = ['meeting', 'meeting+docs', 'workspace'];
 export const RECAP_WINDOWS: (number | null)[] = [5, 10, 15];
 export const ASK_MAX_CHARS = 1000;
 
-export interface Citation { kind: 'transcript' | 'document'; ref: string; label: string; tMs?: number; page?: number }
+/** `project_file`: a snippet of the meeting's local project folder, `label` = `folder/path:Lx-Ly`. */
+export interface Citation { kind: 'transcript' | 'document' | 'project_file'; ref: string; label: string; tMs?: number; page?: number }
 export interface AskDone { model?: string; messageId?: string; cached?: boolean }
 
 const citationSchema = z.object({
@@ -39,7 +41,7 @@ const historyItem = z.object({
 const historyPage = z.object({ items: z.array(historyItem), nextBefore: z.string().nullable().optional() });
 
 export function normalizeCitations(list: z.infer<typeof citationSchema>[]): Citation[] {
-  return list.flatMap((c): Citation[] => (c.kind === 'transcript' || c.kind === 'document'
+  return list.flatMap((c): Citation[] => (c.kind === 'transcript' || c.kind === 'document' || c.kind === 'project_file'
     ? [{ kind: c.kind, ref: c.ref, label: c.label, ...(typeof c.tMs === 'number' ? { tMs: c.tMs } : {}), ...(typeof c.page === 'number' ? { page: c.page } : {}) }]
     : []));
 }
@@ -197,8 +199,11 @@ export function useAssistant(roomId: string) {
     }
   }, [qc, roomId]);
 
-  const ask = useCallback((question: string, scope: AskScope, sinceMs?: number) =>
-    run('ask', question, `/meetings/${roomId}/ask`, { question, scope, ...(sinceMs !== undefined ? { sinceMs } : {}) }), [run, roomId]);
+  /** `localContext`: snippets of the meeting's project folder (searched on the Mac; see projectContext.ts). */
+  const ask = useCallback((question: string, scope: AskScope, sinceMs?: number, localContext?: LocalSnippet[]) =>
+    run('ask', question, `/meetings/${roomId}/ask`, {
+      question, scope, ...(sinceMs !== undefined ? { sinceMs } : {}), ...(localContext?.length ? { localContext } : {}),
+    }), [run, roomId]);
   const recap = useCallback((lastMinutes: number | null) =>
     run('recap', ASK.recapUser(lastMinutes), `/meetings/${roomId}/recap`, { lastMinutes }), [run, roomId]);
   const stop = useCallback(() => ctl.current?.abort(), []);

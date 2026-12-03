@@ -5,6 +5,7 @@ pub mod error;
 pub mod fence;
 pub mod ids;
 pub mod paging;
+pub mod secrets;
 pub mod tenancy;
 
 pub use clock::{Clock, FixedClock, SystemClock};

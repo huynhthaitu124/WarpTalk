@@ -271,7 +271,11 @@ pub fn citations(answer: &str, refs: &RefMap) -> Vec<Citation> {
                             && seen.insert((false, n))
                         {
                             out.push(Citation {
-                                kind: "document".into(),
+                                kind: if crate::context::is_local_chunk(&r.chunk_id) {
+                                    crate::context::KIND.into()
+                                } else {
+                                    "document".into()
+                                },
                                 ref_id: r.chunk_id.clone(),
                                 label: r.title.clone(),
                                 t_ms: None,

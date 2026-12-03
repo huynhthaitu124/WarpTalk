@@ -66,6 +66,7 @@ uniffi::setup_scaffolding!();
 
 mod channel;
 pub mod config;
+pub mod context;
 pub mod echo;
 pub mod engine;
 pub mod error;
@@ -80,6 +81,10 @@ pub mod wav;
 pub use config::{
     ChannelConfig, CopilotConfig, EchoAction, EchoGuardConfig, EngineConfig, FallbackConfig,
     LanguageConfig, LanguageMode, ServerSttConfig, SinkConfig, SttBackend, SttConfig, SttRouting,
+};
+pub use context::{
+    ChunkEmbedding, ContextIndex, ContextSnippet, ContextStats, EmbedRequest, ExcludedFile,
+    SyncReport,
 };
 pub use engine::{CopilotDeps, CopilotEngine, EngineExtras};
 pub use error::CopilotError;

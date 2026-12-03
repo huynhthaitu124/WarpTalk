@@ -43,5 +43,13 @@
 	<string>NSApplication</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>WarpTalk chỉ dùng quyền Ghi màn hình (phương án dự phòng) để lấy âm thanh của ứng dụng họp, không lưu hình ảnh.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/huynhthaitu124/WarpTalk/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>Rk3hJLCwAPQio95H3l7rPuiNVGMw2OCvvzzbcjVH4A8=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>3600</integer>
 </dict>
 </plist>

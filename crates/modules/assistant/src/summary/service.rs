@@ -97,16 +97,30 @@ pub struct SummaryService {
     pub(crate) d: SummaryDeps,
     usage: Option<SharedUsageSink>,
     memory: Arc<dyn MeetingMemory>,
+    room_context: Arc<dyn crate::context::RoomContextStore>,
 }
+
+/// Budget of the project-context block in a summary prompt.
+const PROJECT_CONTEXT_CHARS: usize = 6_000;
 
 impl SummaryService {
     pub fn new(deps: SummaryDeps) -> Self {
         let memory = Arc::new(PgMeetingMemory::new(deps.repo.pool().clone()));
+        let room_context = Arc::new(crate::context::PgRoomContextStore::new(
+            deps.repo.pool().clone(),
+        ));
         Self {
             d: deps,
             usage: None,
             memory,
+            room_context,
         }
+    }
+
+    /// Replace the default Postgres store of local folder snippets (tests).
+    pub fn with_room_context(mut self, store: Arc<dyn crate::context::RoomContextStore>) -> Self {
+        self.room_context = store;
+        self
     }
 
     /// Replace the default Postgres meeting memory (tests, other stores).
@@ -562,8 +576,25 @@ impl SummaryService {
             clock: self.d.clock.as_ref(),
             job_id: job.id,
         };
+        let project = match self.room_context.all(room).await {
+            Ok(rows) => crate::context::summary_block(&rows, PROJECT_CONTEXT_CHARS),
+            Err(e) => {
+                tracing::warn!(%room, error = %e, "local folder context unavailable for summary");
+                String::new()
+            }
+        };
         let head_of = |f: &Fence, followups: &[LiveFollowUp]| {
-            prompt::meta_block_with(&meta, followups, speakers.as_ref(), &prior_block, f)
+            let head =
+                prompt::meta_block_with(&meta, followups, speakers.as_ref(), &prior_block, f);
+            if project.is_empty() {
+                head
+            } else {
+                format!(
+                    "{head}\nProject context referenced during the meeting (from the user's local \
+                     folder; only to clarify names and terms, never a source of decisions or tasks):\n{}",
+                    f.wrap("project_context", &project)
+                )
+            }
         };
         let raw = if wins.len() == 1 {
             run.call(

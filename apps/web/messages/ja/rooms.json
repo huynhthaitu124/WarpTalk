@@ -191,6 +191,27 @@
       "botSent": "WarpBot が参加中です。Meet で承認してください。",
       "botFailed": "WarpBot を送れませんでした。",
       "botUnavailable": "このサーバーでは WarpBot が有効ではありません。チェックを外すとボットなしで参加できます。"
+    },
+    "context": {
+      "title": "コンテキストを追加",
+      "description": "この会議で WarpBot、提案、要約が参照できるもの。",
+      "folderTab": "フォルダー",
+      "documentsTab": "ドキュメント",
+      "folderNone": "フォルダーなし",
+      "folderChoose": "フォルダーを選択…",
+      "folderHint": "この Mac でインデックス化し、関連する断片だけを送信します。インデックス済みのフォルダーは選ぶだけです。",
+      "documentsHint": "会議ごとに選ばない限り、WarpBot と提案はワークスペースのすべてのドキュメントを検索します。アップロードや削除はドキュメントページで行えます。",
+      "documentsEmpty": "このワークスペースにはまだドキュメントがありません。",
+      "docNotForAi": "AI には使用しない",
+      "done": "完了",
+      "remove": "削除",
+      "documentsAll": "すべてのドキュメント",
+      "documentsChip": "ドキュメント {count} 件",
+      "documentsUpload": "ドキュメントをアップロード…",
+      "uploading": "アップロード中…",
+      "uploadFailed": "アップロードに失敗しました。",
+      "fileTooLarge": "ファイルが 10 MB を超えています。",
+      "uploadDuplicate": "ワークスペースに既にあるため、それを選択しました。"
     }
   },
   "startedBanner": {

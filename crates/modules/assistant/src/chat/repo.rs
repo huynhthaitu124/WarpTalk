@@ -61,6 +61,10 @@ impl PgChatRepository {
         Self { pool }
     }
 
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// Store the user message and the answer; returns the answer's id.
     pub async fn save_exchange(&self, x: &Exchange<'_>) -> AppResult<Uuid> {
         let mut tx = self.pool.begin().await.map_err(map_sqlx_error)?;

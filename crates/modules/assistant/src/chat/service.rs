@@ -20,6 +20,7 @@ use super::model::{AskRequest, ChatEvent, ChatScope, Citation, RecapRequest, cod
 use super::ports::{CachedRecap, PriorContextSource, RateLimiter, RecapCache};
 use super::prompt::{self, RefMap, Section};
 use super::repo::{Exchange, PgChatRepository};
+use crate::context::{PgRoomContextStore, RoomContextStore};
 use crate::safety::{Fence, Lang, OutputPolicy, check_output};
 use crate::suggestion::{
     DataBoundary, GroundedSnippet, KeySource, KnowledgeQuery, KnowledgeRetriever, LlmResolver,
@@ -99,11 +100,21 @@ enum PreparedInner {
 
 pub struct ChatService {
     d: ChatDeps,
+    room_context: Arc<dyn RoomContextStore>,
 }
 
 impl ChatService {
     pub fn new(deps: ChatDeps) -> Self {
-        Self { d: deps }
+        let room_context = Arc::new(PgRoomContextStore::new(deps.repo.pool().clone()));
+        Self {
+            d: deps,
+            room_context,
+        }
+    }
+
+    /// Local folder snippets of this room (label, posted snippets).
+    pub fn room_context(&self) -> &Arc<dyn RoomContextStore> {
+        &self.room_context
     }
 
     pub fn repo(&self) -> &PgChatRepository {
@@ -237,16 +248,29 @@ impl ChatService {
             .filter(|s| req.since_ms.is_none_or(|since| s.start_ms >= since))
             .collect();
 
-        let snippets = if scope == ChatScope::Meeting {
-            Vec::new()
-        } else {
+        // Project folder snippets of the question itself come first, in every scope.
+        let local = crate::context::sanitize(&req.local_context);
+        if !local.is_empty()
+            && let Err(e) = self
+                .room_context
+                .add(ws, room, &crate::context::sanitize_query(&question), &local)
+                .await
+        {
+            tracing::warn!(%room, error = %e, "storing ask local context failed");
+        }
+        let mut snippets: Vec<GroundedSnippet> = local.iter().map(|l| l.grounded(1.0)).collect();
+        if scope != ChatScope::Meeting {
             let top_k = if scope == ChatScope::Workspace {
                 cfg.workspace_top_k
             } else {
                 cfg.doc_top_k
             };
-            self.snippets(ws, room, &question, top_k).await
-        };
+            for s in self.snippets(ws, room, &question, top_k).await {
+                if !snippets.iter().any(|x| x.chunk_id == s.chunk_id) {
+                    snippets.push(s);
+                }
+            }
+        }
         let prior = self
             .d
             .prior
@@ -558,6 +582,10 @@ impl ChatService {
                 room_id: room,
                 query: question.to_owned(),
                 top_k,
+                document_ids: self.room_context.documents(room).await.unwrap_or_else(|e| {
+                    tracing::warn!(%room, error = %e, "room document choice unavailable; searching all");
+                    None
+                }),
             })
             .await
         {

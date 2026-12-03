@@ -41,6 +41,7 @@ export interface Capabilities {
   outputDevices: { uid: string; name: string; isVirtual: boolean }[];
   blackHoleInstalled: boolean;
   copilot: boolean;                  // copilot engine linked (built with `make core`)
+  projectContext?: boolean;          // project-folder context methods available (same build requirement)
   inputDevices: { uid: string; name: string }[];
 }
 
@@ -196,6 +197,35 @@ export type CopilotNativeEvent =
 - One capture at a time per feature: `startCopilotSession` while a copilot session runs rejects `ALREADY_RUNNING`. External capture and copilot are independent controllers (do not run both on the same app).
 - Error codes (rejections of start): `ALREADY_RUNNING`, `INVALID_ARGUMENT`, `PERMISSION_DENIED` (microphone), `ENGINE_UNAVAILABLE`, `CAPTURE_FAILED`, `AUTH_EXPIRED`.
 - Native Settings (not part of the bridge): default meeting app (Chrome/Zoom/Teams/Safari), microphone, overlay position, auto-show overlay. Hidden `copilotFakeStt` default (`defaults write <bundle id> copilotFakeStt -bool YES`) uses the core's fake STT for demos.
+
+## Project folders as meeting context
+
+Design: docs/architecture/local-folder-context.md. The user picks local folders; native indexes them **on the Mac** (BM25 + on-device
+`NLContextualEmbedding`, cache in `~/Library/Application Support/WarpTalk/context/`). Secret files (`.env*`, keys, credentials...),
+`.gitignore`d paths, binaries, lockfiles and build output are never indexed, and secrets inside normal files are redacted. Only the few
+snippets `contextSearch` returns may leave the Mac; their `path` is `label/relative/path`, never an absolute path.
+```ts
+export interface ContextFolder { id: string; label: string; path: string; addedAt: string; attached: boolean; lastUsed: boolean } // lastUsed: last folder attached (the web keeps its own per-meeting choice; a new meeting starts with none)
+export interface ContextSnippet { path: string; lineStart: number; lineEnd: number; language: string; text: string; score: number }
+export interface ContextStatus {
+  id: string; label: string; files: number; chunks: number; embedded: number; bytes: number;
+  lastSyncMs: number; truncated: boolean; embedder: boolean;
+  excluded: { path: string; reason: 'secret' | 'ignored' | 'binary' | 'too_large' | 'minified' | 'lockfile' | 'limit' }[];
+}
+// methods (postMessage {method, params})
+contextFolders(): Promise<ContextFolder[]>;
+addContextFolder(): Promise<ContextFolder | null>;          // NSOpenPanel; null = cancelled; indexing starts right away
+removeContextFolder(p: { id: string }): Promise<null>;      // also deletes its cached index (never the folder)
+contextStatus(p: { id: string }): Promise<ContextStatus>;   // `excluded` = settings preview (first 500)
+attachContext(p: { id?: string | null }): Promise<{ id: string; label: string } | null>; // folder for the current meeting; re-syncs, watches FSEvents (2 s debounce)
+attachedContext(): Promise<{ id: string; label: string } | null>;
+contextSearch(p: { text: string; k?: number }): Promise<ContextSnippet[]>; // k default 4 (max 20); [] when nothing attached
+// event
+{ type: 'context-status'; ts: string; id: string; state: 'indexing' | 'ready' | 'error'; message?: string; files?: number; chunks?: number; ... }
+```
+Web flow: on meeting start `attachContext` + `PUT /meetings/{room}/context {label}`; after each final turn `contextSearch(text)` then
+`POST /meetings/{room}/context-snippets {query, snippets}` (feeds live suggestions and the summary); WarpBot asks send the top snippets as
+`localContext` in the ask body. The server sanitises again (path, size, secrets).
 
 ## Error codes
 `FORBIDDEN_ORIGIN`, `INVALID_ARGUMENT`, `UNKNOWN_METHOD`, `ALREADY_RUNNING`, `APP_NOT_RUNNING`, `NO_AUDIO_PROCESS` (app not playing sound yet), `PERMISSION_DENIED`, `CAPTURE_FAILED`, `AUTH_EXPIRED` (401 from backend), `LEASE_LOST` (heartbeat 409 with backend code `CAPTURER_LEASE_LOST`: another machine took over the capturer role), `NOT_REQUESTABLE`, `DUB_LISTENER_DISCONNECTED` (non-fatal event: the voice listener connection dropped), `INTERNAL`, plus backend error codes passed through unchanged (e.g. `INVALID_STATE`, `NOT_BRIDGE_ROOM` on a heartbeat 409 that is NOT a lost lease, `INVALID_CLIENT_TAG`, `FORBIDDEN`).

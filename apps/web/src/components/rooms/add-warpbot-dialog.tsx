@@ -13,14 +13,17 @@ import { rememberMeetingLanguages, storedMeetingLanguages } from "@/lib/language
 import { getErrorMessage } from "@/lib/api/errors";
 import { EXTERNAL_PROVIDER_LABEL, parseExternalMeetingLink } from "@/lib/meeting/external-meeting-link";
 import { useRouter } from "@/lib/next-shim/navigation";
+import { Files, Folder, X } from "@phosphor-icons/react/dist/ssr";
 import { LanguageSelector } from "./create/language-selector";
+import { MeetingContextPicker } from "./meeting-context-dialog";
 import { roomDetailPath } from "@/lib/workspace/workspace-routes";
 import { useUIStore } from "@/stores/ui-store";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { externalMeetingHref } from "@v2/lib/bridge";
-import { ApiError } from "@v2/lib/api";
+import { api, ApiError } from "@v2/lib/api";
 import { MEETING_BOTS_ENABLED, useInviteBot } from "@v2/lib/copilot";
-import { getNative } from "@v2/lib/native";
+import { getNative, type ContextFolder } from "@v2/lib/native";
+import { rememberRoomFolder } from "@v2/lib/projectContext";
 
 // "auto": the pipeline detects what each speaker says (no fixed hint). The languages the user
 // picks are stored as the room's target languages: routes are planned per listener, so extra
@@ -70,6 +73,30 @@ export function AddWarpBotDialog() {
       .catch(() => undefined);
   }, [open]);
 
+  // Project folder for this meeting (macOS app only): an indexed folder is just picked; "Choose
+  // folder…" opens the Mac's picker, which returns the existing entry for a folder already indexed.
+  const [folders, setFolders] = useState<ContextFolder[] | null>(null);
+  const [folderId, setFolderId] = useState<string>(""); // "" = no folder (the default)
+  // Workspace documents WarpBot searches in this meeting; null = all of them (the default).
+  const [documentIds, setDocumentIds] = useState<string[] | null>(null);
+  const selectedFolder = folders?.find((f) => f.id === folderId) ?? null;
+  useEffect(() => {
+    const n = getNative();
+    if (!open || !n?.contextFolders || !n.addContextFolder) return;
+    void n.contextFolders().then(setFolders).catch(() => undefined);
+  }, [open]);
+  async function chooseFolder() {
+    const n = getNative();
+    if (!n?.addContextFolder || !n.contextFolders) return;
+    try {
+      const f = await n.addContextFolder();
+      setFolders(await n.contextFolders());
+      if (f) setFolderId(f.id);
+    } catch {
+      /* cancelled: keep the current choice */
+    }
+  }
+
   // The language the creator reads captions in: their profile's listen language, else the
   // browser's. Never a hardcoded one.
   const ownLanguage = useMemo(() => {
@@ -103,6 +130,8 @@ export function AddWarpBotDialog() {
       setError(null);
       setPicked(null);
       setSendBot(null);
+      setFolderId("");
+      setDocumentIds(null);
     }
   }
 
@@ -171,6 +200,9 @@ export function AddWarpBotDialog() {
         listenLanguage,
       });
       toast.success(t(res.created ? "externalLink.created" : "externalLink.joined"));
+      if (folders) rememberRoomFolder(res.room.id, folderId || null);
+      // Best effort: a failure leaves WarpBot searching all documents.
+      await api(`/meetings/${res.room.id}/context/documents`, { method: "PUT", body: { documentIds } }).catch(() => undefined);
       // macOS app: the copilot pill is the meeting UI, open it straight away.
       if (getNative()) {
         window.location.assign(
@@ -248,15 +280,41 @@ export function AddWarpBotDialog() {
               {error}
             </p>
           ) : null}
-          <div className="mt-4">
-            <span className="text-[13px] text-ink">{t("quick.languagesLabel")}</span>
-            <div className="mt-2 flex">
-              <LanguageSelector
-                flags
-                languages={languages}
-                onLanguagesChange={(next) => next.length && setPicked(next)}
-              />
-            </div>
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <LanguageSelector
+              flags
+              languages={languages}
+              onLanguagesChange={(next) => next.length && setPicked(next)}
+            />
+            {selectedFolder ? (
+              <span className="flex h-[34px] items-center gap-1.5 rounded-full border border-border/60 pl-3 pr-1.5 text-[13px] text-ink" title={selectedFolder.path}>
+                <Folder size={14} weight="fill" className="shrink-0 text-ink-muted" />
+                <span className="max-w-[160px] truncate">{selectedFolder.label}</span>
+                <button type="button" aria-label={t("context.remove")} onClick={() => setFolderId("")}
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-ink-muted hover:bg-surface-2 hover:text-ink">
+                  <X size={11} weight="bold" />
+                </button>
+              </span>
+            ) : null}
+            {documentIds ? (
+              <span className="flex h-[34px] items-center gap-1.5 rounded-full border border-border/60 pl-3 pr-1.5 text-[13px] text-ink">
+                <Files size={14} weight="fill" className="shrink-0 text-ink-muted" />
+                <span className="max-w-[160px] truncate">{t("context.documentsChip", { count: documentIds.length })}</span>
+                <button type="button" aria-label={t("context.remove")} onClick={() => setDocumentIds(null)}
+                  className="flex h-5 w-5 items-center justify-center rounded-full text-ink-muted hover:bg-surface-2 hover:text-ink">
+                  <X size={11} weight="bold" />
+                </button>
+              </span>
+            ) : null}
+            <MeetingContextPicker
+              workspaceId={workspaceId}
+              folders={folders}
+              folderId={folderId}
+              onFolderChange={setFolderId}
+              onChooseFolder={() => void chooseFolder()}
+              documentIds={documentIds}
+              onDocumentIdsChange={setDocumentIds}
+            />
           </div>
         </form>
       </DialogContent>

@@ -191,6 +191,27 @@
       "botSent": "WarpBot is on its way. Admit it in Meet.",
       "botFailed": "Could not send WarpBot.",
       "botUnavailable": "WarpBot is not enabled on this server. Untick it to join without the bot."
+    },
+    "context": {
+      "title": "Add context",
+      "description": "What WarpBot, suggestions and the summary can draw on in this meeting.",
+      "folderTab": "Folder",
+      "documentsTab": "Documents",
+      "folderNone": "No folder",
+      "folderChoose": "Choose folder…",
+      "folderHint": "Indexed on this Mac; only matching snippets are sent. A folder that is already indexed is just selected.",
+      "documentsHint": "WarpBot and suggestions search all workspace documents unless you pick some for this meeting. Upload or remove them on the Documents page.",
+      "documentsEmpty": "No documents in this workspace yet.",
+      "docNotForAi": "Not used by AI",
+      "done": "Done",
+      "remove": "Remove",
+      "documentsAll": "All documents",
+      "documentsChip": "{count, plural, one {# document} other {# documents}}",
+      "documentsUpload": "Upload document…",
+      "uploading": "Uploading…",
+      "uploadFailed": "Upload failed.",
+      "fileTooLarge": "File is larger than 10 MB.",
+      "uploadDuplicate": "Already in the workspace; selected it."
     }
   },
   "startedBanner": {

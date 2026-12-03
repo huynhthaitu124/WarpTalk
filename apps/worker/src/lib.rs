@@ -203,7 +203,22 @@ pub async fn build_ai_plane(
         signals: Arc::new(RedisRoomSignals::new(redis.clone())),
         consent: Arc::new(RedisConsentPolicy::new(redis.clone())),
         llm,
-        knowledge: Arc::new(ServiceRetriever::new(knowledge.service())),
+        // Workspace documents + the project-folder snippets the Mac posts per utterance.
+        knowledge: {
+            let store: Arc<dyn warptalk_assistant::context::RoomContextStore> = Arc::new(
+                warptalk_assistant::context::PgRoomContextStore::new(pool.clone()),
+            );
+            Arc::new(warptalk_assistant::context::CompositeRetriever::new(
+                // Only the documents chosen for the meeting, when it has a choice.
+                Arc::new(warptalk_assistant::context::RoomDocumentsRetriever::new(
+                    Arc::new(ServiceRetriever::new(knowledge.service())),
+                    store.clone(),
+                )),
+                Arc::new(warptalk_assistant::context::RoomContextRetriever::new(
+                    store,
+                )),
+            ))
+        },
         config: Arc::new(SettingsConfigSource::new(settings)),
         clock: Arc::new(SystemClock),
         state: SuggestionState::new(redis.clone()),

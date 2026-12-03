@@ -3,6 +3,12 @@
 //! - `POST /meetings/{room_id}/ask` `{question, scope?, since_ms?}`
 //! - `POST /meetings/{room_id}/recap` `{last_minutes?, language?}`
 //! - `GET  /meetings/{room_id}/ask/history?limit=&before=&kind=`
+//! - `PUT  /meetings/{room_id}/context` `{label|null}`: project folder attached on the Mac
+//! - `PUT  /meetings/{room_id}/context/documents` `{documentIds: uuid[]|null}`: workspace documents
+//!   WarpBot may search in this meeting (null = all)
+//! - `GET  /meetings/{room_id}/context` → `{label, documentIds, snippets}`
+//! - `POST /meetings/{room_id}/context-snippets` `{query, snippets[]}`: snippets the Mac found
+//!   for an utterance (docs/architecture/local-folder-context.md)
 //!
 //! `ask` and `recap` stream by default (`text/event-stream`: `delta`, `citations`, `done`,
 //! `error`); `?stream=false` returns one JSON document. Access: whoever can view the room.
@@ -15,7 +21,7 @@ use axum::Router;
 use axum::extract::{FromRef, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -25,6 +31,7 @@ use warptalk_web::{AuthUser, JwtKeys};
 
 use super::model::{AskRequest, ChatAnswer, ChatEvent, Citation, HistoryItem, RecapRequest};
 use super::service::{ChatService, Prepared};
+use crate::context::{self, LocalSnippet};
 use crate::summary::RoomAccess;
 
 /// Everything the chat routes need.
@@ -51,6 +58,12 @@ pub fn router(api: ChatApi, jwt: JwtKeys) -> Router {
         .route("/meetings/{room_id}/ask", post(ask))
         .route("/meetings/{room_id}/ask/history", get(history))
         .route("/meetings/{room_id}/recap", post(recap))
+        .route(
+            "/meetings/{room_id}/context",
+            put(set_context).get(get_context),
+        )
+        .route("/meetings/{room_id}/context/documents", put(set_documents))
+        .route("/meetings/{room_id}/context-snippets", post(add_snippets))
         .with_state(State_ { api, jwt })
 }
 
@@ -212,4 +225,150 @@ async fn history(
         .then(|| items.first().map(|i| i.id))
         .flatten();
     Ok(Json(HistoryResponse { items, next_before }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextLabel {
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ContextDocuments {
+    document_ids: Option<Vec<Uuid>>,
+}
+
+/// A meeting may pick at most this many documents.
+const MAX_ROOM_DOCUMENTS: usize = 200;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextView {
+    label: Option<String>,
+    document_ids: Option<Vec<Uuid>>,
+    snippets: Vec<ContextSnippetView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextSnippetView {
+    #[serde(flatten)]
+    snippet: LocalSnippet,
+    hits: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnippetsPost {
+    #[serde(default)]
+    query: String,
+    snippets: Vec<LocalSnippet>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnippetsAccepted {
+    accepted: usize,
+}
+
+fn store_err(e: crate::context::StoreError) -> AppError {
+    tracing::warn!(error = %e, "room context store");
+    AppError::internal("room context unavailable")
+}
+
+async fn context_view(s: &State_, room: RoomId) -> AppResult<ContextView> {
+    let store = s.api.service.room_context();
+    let label = store.label(room).await.map_err(store_err)?;
+    let document_ids = store.documents(room).await.map_err(store_err)?;
+    let snippets = store
+        .all(room)
+        .await
+        .map_err(store_err)?
+        .into_iter()
+        .map(|r| ContextSnippetView {
+            snippet: r.snippet,
+            hits: r.hits,
+        })
+        .collect();
+    Ok(ContextView {
+        label,
+        document_ids,
+        snippets,
+    })
+}
+
+async fn set_context(
+    State(s): State<State_>,
+    auth: AuthUser,
+    Path(room): Path<Uuid>,
+    Json(req): Json<ContextLabel>,
+) -> AppResult<Json<ContextView>> {
+    let room = RoomId::from_uuid(room);
+    let ws = can_view(&s, room, &auth).await?;
+    let label = req.label.as_deref().and_then(context::sanitize_label);
+    s.api
+        .service
+        .room_context()
+        .set_label(ws, room, label.as_deref())
+        .await
+        .map_err(store_err)?;
+    Ok(Json(context_view(&s, room).await?))
+}
+
+async fn set_documents(
+    State(s): State<State_>,
+    auth: AuthUser,
+    Path(room): Path<Uuid>,
+    Json(req): Json<ContextDocuments>,
+) -> AppResult<Json<ContextView>> {
+    let room = RoomId::from_uuid(room);
+    let ws = can_view(&s, room, &auth).await?;
+    let ids = req.document_ids.map(|mut v| {
+        v.sort_unstable();
+        v.dedup();
+        v
+    });
+    if ids.as_ref().is_some_and(|v| v.len() > MAX_ROOM_DOCUMENTS) {
+        return Err(AppError::validation(
+            "too_many_documents",
+            format!("at most {MAX_ROOM_DOCUMENTS} documents per meeting"),
+        ));
+    }
+    s.api
+        .service
+        .room_context()
+        .set_documents(ws, room, ids.as_deref())
+        .await
+        .map_err(store_err)?;
+    Ok(Json(context_view(&s, room).await?))
+}
+
+async fn get_context(
+    State(s): State<State_>,
+    auth: AuthUser,
+    Path(room): Path<Uuid>,
+) -> AppResult<Json<ContextView>> {
+    let room = RoomId::from_uuid(room);
+    can_view(&s, room, &auth).await?;
+    Ok(Json(context_view(&s, room).await?))
+}
+
+async fn add_snippets(
+    State(s): State<State_>,
+    auth: AuthUser,
+    Path(room): Path<Uuid>,
+    Json(req): Json<SnippetsPost>,
+) -> AppResult<Json<SnippetsAccepted>> {
+    let room = RoomId::from_uuid(room);
+    let ws = can_view(&s, room, &auth).await?;
+    let clean = context::sanitize(&req.snippets);
+    let accepted = s
+        .api
+        .service
+        .room_context()
+        .add(ws, room, &context::sanitize_query(&req.query), &clean)
+        .await
+        .map_err(store_err)?;
+    Ok(Json(SnippetsAccepted { accepted }))
 }

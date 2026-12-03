@@ -133,6 +133,7 @@ async fn indexed_transcript_chunk_is_found_by_the_suggestion_retriever() {
             room_id: RoomId::new(),
             query: "ship the release Friday".into(),
             top_k: 3,
+            document_ids: None,
         })
         .await
         .unwrap();
@@ -145,6 +146,7 @@ async fn indexed_transcript_chunk_is_found_by_the_suggestion_retriever() {
             room_id: RoomId::new(),
             query: "ship the release Friday".into(),
             top_k: 3,
+            document_ids: None,
         })
         .await
         .unwrap();

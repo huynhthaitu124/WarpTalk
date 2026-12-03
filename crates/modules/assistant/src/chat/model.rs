@@ -52,6 +52,10 @@ pub struct AskRequest {
     /// Only transcript from this meeting offset (ms) on.
     #[serde(default, alias = "sinceMs")]
     pub since_ms: Option<i64>,
+    /// Snippets of the user's project folder relevant to the question, found on the Mac
+    /// (docs/architecture/local-folder-context.md). Checked again server side.
+    #[serde(default, alias = "localContext")]
+    pub local_context: Vec<crate::context::LocalSnippet>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

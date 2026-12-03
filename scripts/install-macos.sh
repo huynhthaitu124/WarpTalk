@@ -29,19 +29,33 @@ fi
 
 pkill -x WarpTalk 2>/dev/null || true
 DEST="/Applications/WarpTalk.app"
-cdhash() { codesign -dvvv "$1" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}' || true; }
-OLD_HASH=""; [ -d "$DEST" ] && OLD_HASH="$(cdhash "$DEST")"
+# One copy only: older copies elsewhere (Downloads, Desktop...) confuse macOS permissions and Spotlight.
+# Moved to the Trash (recoverable), never deleted; dev build folders are left alone.
+BUNDLE_ID_NEW="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP_SRC/Contents/Info.plist" 2>/dev/null || true)"
+if [ -n "$BUNDLE_ID_NEW" ]; then
+  mdfind "kMDItemCFBundleIdentifier == '$BUNDLE_ID_NEW'" 2>/dev/null | while IFS= read -r dup; do
+    case "$dup" in "$DEST"|*/Build/Products/*|*/build/dist/*|*/DerivedData/*|*/.Trash/*|"$TMP"/*) continue ;; esac
+    [ -d "$dup" ] || continue
+    if mv "$dup" "$HOME/.Trash/$(basename "$dup" .app) $(date +%s).app" 2>/dev/null; then
+      echo "Moved duplicate copy to the Trash: $dup"
+    fi
+  done
+fi
+# macOS ties permission grants to the app's designated requirement: a cdhash for ad-hoc builds (<= 0.2.16, changes
+# every build), the bundle id + signing certificate for builds signed by `make release` since in-app updates (stable).
+reqs() { codesign -d -r- "$1" 2>&1 | sed -n 's/^designated => //p' || true; }
+OLD_REQ=""; [ -d "$DEST" ] && OLD_REQ="$(reqs "$DEST")"
 SUDO=""; [ -w /Applications ] || SUDO="sudo"
 $SUDO rm -rf "$DEST"
 $SUDO ditto "$APP_SRC" "$DEST"
 $SUDO xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
 
-# Ad-hoc signing ties every macOS permission grant to this exact build's hash. After an update the
-# old grants still show as ON in System Settings but no longer apply, so capture silently gets no
-# audio and the pill never hears the meeting. Clear them so macOS asks again on first use.
+# When the designated requirement changed (ad-hoc build, or the first stably-signed build), the old grants still
+# show as ON in System Settings but no longer apply, so capture silently gets no audio and the pill never hears the
+# meeting. Clear them so macOS asks again on first use. Same requirement = grants still valid, keep them.
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$DEST/Contents/Info.plist" 2>/dev/null || true)"
-NEW_HASH="$(cdhash "$DEST")"
-if [ -n "$BUNDLE_ID" ] && [ "$OLD_HASH" != "$NEW_HASH" ]; then
+NEW_REQ="$(reqs "$DEST")"
+if [ -n "$BUNDLE_ID" ] && [ "$OLD_REQ" != "$NEW_REQ" ]; then
   for svc in Microphone AudioCapture ScreenCapture AppleEvents; do
     tccutil reset "$svc" "$BUNDLE_ID" >/dev/null 2>&1 || true
   done

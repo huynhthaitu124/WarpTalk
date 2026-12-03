@@ -1049,3 +1049,155 @@ async fn long_meetings_keep_the_newest_lines_and_use_the_chat_purpose() {
     let purposes = h.resolver.2.lock().unwrap().clone();
     assert!(!purposes.is_empty() && purposes.iter().all(|p| *p == Purpose::Chat));
 }
+
+// ------------------------------------------------- local folder context
+
+#[tokio::test]
+async fn ask_local_context_is_sanitized_cited_and_kept_for_the_room() {
+    let Some(h) = harness(basic_segments(), json!({})).await else {
+        return;
+    };
+    h.llm
+        .set(|_| vec!["Totals are computed in billing [D1].".into()]);
+    let u = h.member();
+    let (status, v) = h
+        .json(
+            u,
+            "POST",
+            &h.ask_uri("?stream=false"),
+            Some(json!({
+                "question": "Where is the invoice total computed?",
+                "scope": "meeting",
+                "localContext": [
+                    {"path": "acme/src/billing.rs", "lineStart": 10, "lineEnd": 20, "language": "rust",
+                     "text": "fn invoice_total() {}\nconst KEY: &str = \"sk-abcdefghijklmnopqrstuvwxyz0123\";"},
+                    {"path": "/Users/me/acme/src/x.rs", "lineStart": 1, "lineEnd": 2, "text": "absolute"},
+                    {"path": "acme/.env", "lineStart": 1, "lineEnd": 2, "text": "DB_PASSWORD=hunter2"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let c = v["citations"].as_array().unwrap();
+    assert_eq!(c[0]["kind"], "project_file");
+    assert_eq!(c[0]["ref"], "local:acme/src/billing.rs#L10-L20");
+    assert_eq!(c[0]["label"], "acme/src/billing.rs:L10-L20");
+    let prompt = h.llm.last_user_text();
+    assert!(prompt.contains("invoice_total"), "{prompt}");
+    for leaked in ["sk-abcdef", "/Users/me", "hunter2", "absolute"] {
+        assert!(!prompt.contains(leaked), "{leaked} leaked: {prompt}");
+    }
+    // Scope "meeting" never searches workspace documents, but the local snippet still counts.
+    assert!(h.docs.1.lock().unwrap().is_empty());
+
+    let (status, v) = h
+        .json(
+            u,
+            "GET",
+            &format!("/meetings/{}/context", h.room.as_uuid()),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let snippets = v["snippets"].as_array().unwrap();
+    assert_eq!(snippets.len(), 1);
+    assert_eq!(snippets[0]["path"], "acme/src/billing.rs");
+    assert!(!snippets[0]["text"].as_str().unwrap().contains("sk-abcdef"));
+}
+
+#[tokio::test]
+async fn context_routes_feed_the_live_retriever() {
+    use warptalk_assistant::context::{RetrieverTiming, RoomContextRetriever};
+    use warptalk_assistant::suggestion::ports::KnowledgeRetriever;
+
+    let Some(h) = harness(basic_segments(), json!({})).await else {
+        return;
+    };
+    let u = h.member();
+    let ctx_uri = format!("/meetings/{}/context", h.room.as_uuid());
+    let snip_uri = format!("/meetings/{}/context-snippets", h.room.as_uuid());
+
+    // Outsiders cannot attach or post.
+    let (status, _) = h
+        .call(
+            UserId::new(),
+            "PUT",
+            &ctx_uri,
+            Some(json!({"label": "acme"})),
+        )
+        .await;
+    assert!(status.is_client_error());
+
+    let (status, v) = h
+        .json(u, "PUT", &ctx_uri, Some(json!({"label": "acme/../x"})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["label"], "acme-..-x");
+
+    let body = json!({
+        "query": "we should fix the login redirect",
+        "snippets": [
+            {"path": "acme/web/login.ts", "lineStart": 1, "lineEnd": 40, "language": "typescript",
+             "text": "export function loginRedirect() {}"},
+            {"path": "acme/id_rsa", "lineStart": 1, "lineEnd": 2, "text": "-----BEGIN"}
+        ]
+    });
+    let (status, v) = h.json(u, "POST", &snip_uri, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["accepted"], 1);
+    // A repeat bumps hits instead of duplicating.
+    h.json(u, "POST", &snip_uri, Some(body)).await;
+    let (_, v) = h.json(u, "GET", &ctx_uri, None).await;
+    assert_eq!(v["snippets"].as_array().unwrap().len(), 1);
+    assert_eq!(v["snippets"][0]["hits"], 2);
+
+    let retriever =
+        RoomContextRetriever::new(h.svc.room_context().clone()).with_timing(RetrieverTiming {
+            wait_ms: 100,
+            poll_ms: 50,
+            ..RetrieverTiming::default()
+        });
+    let q = KnowledgeQuery {
+        workspace_id: h.ws,
+        room_id: h.room,
+        query: "login redirect".into(),
+        top_k: 3,
+        document_ids: None,
+    };
+    let got = retriever.retrieve(&q).await.unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].title, "acme/web/login.ts:L1-L40");
+    assert_eq!(got[0].kind, "project_file");
+
+    // Detaching the folder stops live retrieval.
+    let (status, v) = h
+        .json(u, "PUT", &ctx_uri, Some(json!({"label": null})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(v["label"].is_null());
+    assert!(retriever.retrieve(&q).await.unwrap().is_empty());
+
+    // Per-meeting documents: kept alongside the folder, null = all documents.
+    let docs_uri = format!("{ctx_uri}/documents");
+    let doc = uuid::Uuid::now_v7();
+    let (status, v) = h
+        .json(
+            u,
+            "PUT",
+            &docs_uri,
+            Some(json!({"documentIds": [doc, doc]})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["documentIds"], json!([doc]));
+    h.json(u, "PUT", &ctx_uri, Some(json!({"label": "acme"})))
+        .await;
+    let (_, v) = h.json(u, "GET", &ctx_uri, None).await;
+    assert_eq!(v["label"], "acme");
+    assert_eq!(v["documentIds"], json!([doc]));
+    let (_, v) = h
+        .json(u, "PUT", &docs_uri, Some(json!({"documentIds": null})))
+        .await;
+    assert!(v["documentIds"].is_null());
+    assert_eq!(v["label"], "acme");
+}

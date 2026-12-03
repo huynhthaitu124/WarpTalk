@@ -131,6 +131,24 @@ final class WebViewModel: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         decisionHandler(ok ? .grant : .deny)
     }
 
+    /// `<input type="file">` (e.g. "Upload document…"): without this WKWebView ignores the click.
+    /// Signature: WKUIDelegate.h `webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:` (macOS 10.12+).
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        let done: (NSApplication.ModalResponse) -> Void = { resp in
+            completionHandler(resp == .OK ? panel.urls : nil)
+        }
+        if let window = webView.window {
+            panel.beginSheetModal(for: window, completionHandler: done)
+        } else {
+            done(panel.runModal())
+        }
+    }
+
     /// target=_blank / window.open: send to the default browser instead of spawning web views.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {

@@ -191,6 +191,27 @@
       "botSent": "WarpBot đang vào. Hãy duyệt cho bot trong Meet.",
       "botFailed": "Không gửi được WarpBot.",
       "botUnavailable": "Máy chủ này chưa bật WarpBot. Bỏ chọn để vào họp không cần bot."
+    },
+    "context": {
+      "title": "Thêm ngữ cảnh",
+      "description": "Những gì WarpBot, gợi ý và tóm tắt được dùng trong cuộc họp này.",
+      "folderTab": "Thư mục",
+      "documentsTab": "Tài liệu",
+      "folderNone": "Không dùng thư mục",
+      "folderChoose": "Chọn thư mục…",
+      "folderHint": "Lập chỉ mục trên máy này; chỉ gửi vài đoạn liên quan. Thư mục đã index thì chỉ cần chọn.",
+      "documentsHint": "WarpBot và gợi ý tìm trong mọi tài liệu của workspace, trừ khi bạn chọn riêng cho cuộc họp này. Tải lên hoặc xoá ở trang Tài liệu.",
+      "documentsEmpty": "Workspace chưa có tài liệu.",
+      "docNotForAi": "Không dùng cho AI",
+      "done": "Xong",
+      "remove": "Bỏ",
+      "documentsAll": "Tất cả tài liệu",
+      "documentsChip": "{count} tài liệu",
+      "documentsUpload": "Tải tài liệu lên…",
+      "uploading": "Đang tải lên…",
+      "uploadFailed": "Tải lên thất bại.",
+      "fileTooLarge": "Tệp lớn hơn 10 MB.",
+      "uploadDuplicate": "Tài liệu đã có trong workspace; đã chọn nó."
     }
   },
   "startedBanner": {

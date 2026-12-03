@@ -8,6 +8,7 @@
 
 pub mod application;
 pub mod chat;
+pub mod context;
 pub mod domain;
 pub mod http;
 pub mod infrastructure;
@@ -70,6 +71,16 @@ pub const MIGRATIONS: ModuleMigrations = ModuleMigrations {
             version: 50,
             name: "meeting_minutes",
             sql: include_str!("../migrations/0050_meeting_minutes.sql"),
+        },
+        Migration {
+            version: 60,
+            name: "room_context",
+            sql: include_str!("../migrations/0060_room_context.sql"),
+        },
+        Migration {
+            version: 61,
+            name: "room_context_documents",
+            sql: include_str!("../migrations/0061_room_context_documents.sql"),
         },
     ],
 };

@@ -2,7 +2,7 @@
 // Used on the session detail page and as a tab of the meeting side panel. Data layer: src/lib/ask.ts.
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowClockwise, FileText, PaperPlaneRight, Quotes, Sparkle, Stop } from '@phosphor-icons/react';
+import { ArrowClockwise, FileCode, FileText, PaperPlaneRight, Quotes, Sparkle, Stop } from '@phosphor-icons/react';
 import { Alert, Badge, Button, Select, Skeleton, Textarea } from '@v2/ui';
 import { cn } from '@v2/lib/cn';
 import {
@@ -15,6 +15,7 @@ import { useWorkspaceOptional } from '@v2/lib/workspace';
 
 function CitationChip({ c, tag, onOpen }: { c: Citation; tag?: string; onOpen(c: Citation): void }) {
   const doc = c.kind === 'document';
+  const file = c.kind === 'project_file';
   const label = doc && c.page ? `${c.label}, p. ${c.page}` : c.label;
   return (
     <button
@@ -23,10 +24,10 @@ function CitationChip({ c, tag, onOpen }: { c: Citation; tag?: string; onOpen(c:
       data-kind={c.kind}
       data-ref={c.ref}
       onClick={() => onOpen(c)}
-      aria-label={doc ? ASK.openDocument(label) : ASK.jumpToLine(label)}
+      aria-label={file ? label : doc ? ASK.openDocument(label) : ASK.jumpToLine(label)}
       className="inline-flex max-w-full items-center gap-1 rounded-pill border border-hairline bg-surface-2 px-2 py-0.5 align-baseline text-caption font-medium text-ink-muted hover:bg-surface-3 hover:text-ink focus-ring"
     >
-      {doc ? <FileText size={12} aria-hidden className="shrink-0" /> : <Quotes size={12} aria-hidden className="shrink-0" />}
+      {file ? <FileCode size={12} aria-hidden className="shrink-0" /> : doc ? <FileText size={12} aria-hidden className="shrink-0" /> : <Quotes size={12} aria-hidden className="shrink-0" />}
       {tag && <span className="font-mono text-ink-subtle" aria-hidden>{tag}</span>}
       <span className="truncate">{label}</span>
     </button>
@@ -86,7 +87,7 @@ export function historyToMessages(pages: { items: { id: string; role: string; ki
       createdAt: it.createdAt,
       model: it.model,
       status: 'done',
-      citations: it.citations.flatMap((c): Citation[] => (c.kind === 'transcript' || c.kind === 'document'
+      citations: it.citations.flatMap((c): Citation[] => (c.kind === 'transcript' || c.kind === 'document' || c.kind === 'project_file'
         ? [{ kind: c.kind, ref: c.ref, label: c.label, ...(typeof c.tMs === 'number' ? { tMs: c.tMs } : {}), ...(typeof c.page === 'number' ? { page: c.page } : {}) }]
         : [])),
     });
@@ -119,6 +120,7 @@ export function AskPanel({ roomId, onCitation, className, canRecap = true }: { r
   }, [last?.key, last?.content, last?.status, past.length]);
 
   function open(c: Citation) {
+    if (c.kind === 'project_file') return;   // lives on the user's Mac, nothing to open here
     if (c.kind === 'document') {
       nav(ws ? `${ws.wsPath('/documents')}?search=${encodeURIComponent(c.label)}` : '/');
       return;

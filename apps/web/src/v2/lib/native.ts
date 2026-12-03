@@ -76,6 +76,15 @@ export interface CopilotSegmentEvent {
 }
 export interface OverlayCaption { speaker?: string; text: string; translation?: string; segmentId?: string; isFinal?: boolean }
 export type Permissions = Record<PermissionKind, PermissionState>;
+/** Project folders as meeting context (BRIDGE.md "Project folders as meeting context"). Index stays on the Mac. */
+export interface ContextFolder { id: string; label: string; path: string; addedAt: string; attached: boolean; lastUsed?: boolean }
+/** `path` is `label/relative/path` (never absolute). */
+export interface ContextSnippet { path: string; lineStart: number; lineEnd: number; language: string; text: string; score: number }
+export type ContextSkipReason = 'secret' | 'ignored' | 'binary' | 'too_large' | 'minified' | 'lockfile' | 'limit';
+export interface ContextStatus {
+  id: string; label: string; files: number; chunks: number; embedded: number; bytes: number; lastSyncMs: number;
+  truncated: boolean; embedder: boolean; excluded: { path: string; reason: ContextSkipReason }[];
+}
 
 export interface WarptalkNative {
   version: 1;
@@ -103,6 +112,14 @@ export interface WarptalkNative {
   closeOverlayWindow?(): Promise<{ visible: boolean }>;
   pushOverlayState?(state: OverlayState): Promise<null>;
   overlayCommand?(command: OverlayCommand, value?: string): Promise<null>;
+  /** Project-folder context (`capabilities.projectContext`). */
+  contextFolders?(): Promise<ContextFolder[]>;
+  addContextFolder?(): Promise<ContextFolder | null>;
+  removeContextFolder?(o: { id: string }): Promise<null>;
+  contextStatus?(o: { id: string }): Promise<ContextStatus>;
+  attachContext?(o: { id: string | null }): Promise<{ id: string; label: string } | null>;
+  attachedContext?(): Promise<{ id: string; label: string } | null>;
+  contextSearch?(o: { text: string; k?: number }): Promise<ContextSnippet[]>;
   permissions(): Promise<Permissions>;
   requestPermission(k: PermissionKind): Promise<Permissions>;
   openSystemSettings(p: SettingsPane): Promise<null>;
@@ -138,13 +155,17 @@ export interface OverlayState {
   prompt?: { app: string; code: string };
   /** The far side is speaking a language outside the meeting's list: offer to add it (`addLang` / `skipLang`). */
   langPrompt?: { code: string; label: string };
+  /** Project folder used as context for this meeting (`context` command: value = folder id, '' = none). */
+  context?: { attached: { id: string; label: string } | null; folders: { id: string; label: string }[] };
 }
 export interface OverlayAskMessage {
   key: string; role: 'user' | 'assistant'; content: string; status?: 'streaming' | 'done' | 'error'; error?: string; incomplete?: boolean;
+  /** Project-file citations of an answer (`label/path:Lx-Ly`). */
+  sources?: string[];
 }
 export interface OverlayAsk { messages: OverlayAskMessage[]; busy: boolean }
 /** `expand` / `collapse` / `hide` / `resize` (value `WxH`) / `hitrect` (value `x,y,w,h`) only affect the native window and never reach the main page. */
-export type OverlayCommand = 'start' | 'stop' | 'listen' | 'far' | 'mic' | 'end' | 'closed' | 'ready' | 'expand' | 'collapse' | 'hide' | 'resize' | 'hitrect' | 'glass' | 'testLine' | 'ask' | 'askStop' | 'link' | 'drag' | 'keepGoing' | 'dismiss' | 'addLang' | 'skipLang';
+export type OverlayCommand = 'start' | 'stop' | 'listen' | 'far' | 'mic' | 'end' | 'closed' | 'ready' | 'expand' | 'collapse' | 'hide' | 'resize' | 'hitrect' | 'glass' | 'testLine' | 'ask' | 'askStop' | 'link' | 'drag' | 'keepGoing' | 'dismiss' | 'addLang' | 'skipLang' | 'context';
 
 export type NativeEvent =
   | ({ type: 'status'; ts: string } & CaptureStatus)
@@ -154,6 +175,7 @@ export type NativeEvent =
   | { type: 'error'; ts: string; code: string; message: string; fatal: boolean }
   | { type: 'auth-required'; ts: string; reason: 'heartbeat' }
   | { type: 'log'; ts: string; message: string }
+  | { type: 'context-status'; ts: string; id: string; state: 'indexing' | 'ready' | 'error'; message?: string; files?: number; chunks?: number }
   | { type: 'overlay-command'; ts: string; command: OverlayCommand; value?: string }
   | { type: 'copilot.partial'; channel: CopilotChannel; text: string }
   | { type: 'copilot.segment'; segment: CopilotSegmentEvent }

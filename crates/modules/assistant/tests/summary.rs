@@ -1039,3 +1039,44 @@ async fn allowed_external_llm_completes() {
     h.end_meeting().await;
     assert_eq!(h.rows().await, vec![(1, "completed".into(), None)]);
 }
+
+#[tokio::test]
+async fn project_folder_snippets_of_the_meeting_reach_the_summary_prompt() {
+    use warptalk_assistant::context::{LocalSnippet, PgRoomContextStore, RoomContextStore};
+    let Some(h) = harness(4, 40, "").await else {
+        return;
+    };
+    let store = PgRoomContextStore::new(h.pool.clone());
+    store.set_label(h.ws, h.room, Some("acme")).await.unwrap();
+    store
+        .add(
+            h.ws,
+            h.room,
+            "the invoice total",
+            &[LocalSnippet {
+                path: "acme/src/billing.rs".into(),
+                line_start: 10,
+                line_end: 20,
+                language: "rust".into(),
+                text: "fn invoice_total() -> Money".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    h.end_meeting().await;
+    let calls = h.llm.calls.lock().unwrap().clone();
+    let text = user_text(&calls[0]);
+    assert!(text.contains("project_context"), "{text}");
+    assert!(text.contains("acme/src/billing.rs:L10-L20"), "{text}");
+    assert!(text.contains("fn invoice_total() -> Money"), "{text}");
+}
+
+#[tokio::test]
+async fn summary_without_a_folder_has_no_project_block() {
+    let Some(h) = harness(4, 40, "").await else {
+        return;
+    };
+    h.end_meeting().await;
+    let calls = h.llm.calls.lock().unwrap().clone();
+    assert!(!user_text(&calls[0]).contains("project_context"));
+}

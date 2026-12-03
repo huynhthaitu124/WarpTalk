@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
-  ArrowDown, CaretDown, ChatCircleDots, Check, ClosedCaptioning, Globe, Lightbulb, Microphone, MicrophoneSlash, PaperPlaneRight, Sparkle,
+  ArrowDown, CaretDown, FolderPlus, ChatCircleDots, Check, ClosedCaptioning, FileCode, Folder, Globe, Lightbulb, Microphone, MicrophoneSlash, PaperPlaneRight, Sparkle,
   Pause, Play, Stop, CheckSquare, X,
 } from '@phosphor-icons/react';
 import { actionsFor, replyLanguageFor } from '@/lib/meeting/suggestion-actions';
 import { cn } from '@v2/lib/cn';
 import { LANGUAGES, defaultReadingLanguage, languageLabel } from '@v2/lib/languages';
 import { Markdown } from '@v2/lib/markdown';
+import { ADD_FOLDER } from '@v2/lib/projectContext';
 import { getNative, useNative, type OverlayAsk, type OverlayCommand, type OverlayLine, type OverlayState } from '@v2/lib/native';
 
 /**
@@ -433,6 +434,7 @@ export function OverlayPage() {
                 </DockButton>
                 {/* One language per person: I speak it and read / hear everything in it. */}
                 <LangPicker value={state.myLang} onChange={(v) => send('listen', v)} />
+                {state.context && <ContextPicker context={state.context} onChange={(id) => send('context', id ?? '')} />}
               </>
             )}
             {state.ask && (
@@ -802,6 +804,15 @@ function WarpBotChat({ ask, onAsk }: { ask: OverlayAsk; onAsk(q: string): void }
               {m.incomplete && <p className="mt-1 text-[11px] text-ink-subtle">(câu trả lời bị ngắt)</p>}
               {m.error && <p className="mt-1 text-[11.5px] text-danger-text">{m.error}</p>}
             </div>
+            {m.sources && m.sources.length > 0 && m.status !== 'streaming' && (
+              <div className="mt-1.5 flex flex-wrap gap-1" data-testid="warpbot-sources">
+                {m.sources.map((src) => (
+                  <span key={src} title={src} className="flex max-w-[260px] items-center gap-1 rounded-full bg-white/[0.07] px-2 py-0.5 text-[10.5px] text-[#e5e5ea] ring-1 ring-inset ring-white/10">
+                    <FileCode size={11} className="shrink-0" /><span className="truncate">{src}</span>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )))}
       </div>
@@ -917,6 +928,48 @@ function DockButton({ label, danger, onClick, children }: { label: string; dange
  * In-page dropdown (not a native <select>: its popup does not open in the non-activating copilot panel).
  * The list opens inside the card, which is always tall enough for its scroll area.
  */
+/** Project folder used as meeting context (indexed on this Mac; only matching snippets are sent). */
+function ContextPicker({ context, onChange }: { context: NonNullable<OverlayState['context']>; onChange(id: string | null): void }) {
+  const [open, setOpen] = useState(false);
+  const current = context.attached?.id ?? null;
+  const pick = (id: string | null) => { setOpen(false); if (id !== current) onChange(id); };
+  return (
+    <div className="relative min-w-0">
+      <button type="button" title="Project folder used as context" aria-haspopup="listbox" aria-expanded={open} data-testid="copilot-context"
+        onClick={() => setOpen((o) => !o)}
+        className={cn('flex h-[34px] min-w-0 max-w-[150px] items-center gap-1.5 rounded-full bg-[#ffffff]/[0.08] pl-3 pr-2 text-[12px] font-medium ring-1 ring-inset ring-white/10 hover:bg-[#ffffff]/15',
+          current ? 'text-[#f5f5f7]' : 'text-ink-muted')}>
+        <Folder size={14} weight={current ? 'fill' : 'regular'} className="shrink-0" />
+        <span className="truncate">{context.attached?.label ?? 'No folder'}</span>
+        <CaretDown size={11} weight="bold" className={cn('shrink-0 text-ink-muted transition-transform', open && 'rotate-180')} />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
+          <ul role="listbox" aria-label="Project folder"
+            className="absolute left-0 top-[calc(100%+6px)] z-30 max-h-[150px] w-52 overflow-y-auto rounded-xl bg-[#1b1c1e] p-1 shadow-[0_8px_20px_rgba(0,0,0,0.4)] ring-1 ring-white/10">
+            {[{ id: null as string | null, label: 'No folder' }, ...context.folders].map((f) => (
+              <li key={f.id ?? '-'} role="option" aria-selected={f.id === current}>
+                <button type="button" onClick={() => pick(f.id)}
+                  className={cn('flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] hover:bg-white/10', f.id === current ? 'text-ink' : 'text-ink-muted')}>
+                  <span className="truncate">{f.label}</span>{f.id === current && <Check size={12} weight="bold" className="shrink-0" />}
+                </button>
+              </li>
+            ))}
+            <li role="option" aria-selected={false} className="mt-1 border-t border-white/10 pt-1">
+              <button type="button" onClick={() => { setOpen(false); onChange(ADD_FOLDER); }} data-testid="copilot-context-add"
+                title="Choose a folder on this Mac. One that is already indexed is just selected."
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] text-ink-muted hover:bg-white/10 hover:text-ink">
+                <FolderPlus size={13} className="shrink-0" /><span className="truncate">Choose folder…</span>
+              </button>
+            </li>
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 function LangPicker({ value, onChange }: { value: string; onChange(v: string): void }) {
   const [open, setOpen] = useState(false);
   return (

@@ -165,11 +165,13 @@ impl ServiceRetriever {
 impl KnowledgeRetriever for ServiceRetriever {
     async fn retrieve(&self, q: &KnowledgeQuery) -> Result<Vec<GroundedSnippet>, RetrieveError> {
         // Nil user id marks a system caller; Admin role = unscoped within this one workspace.
-        let ctx = AccessContext::privileged(
+        let mut ctx = AccessContext::privileged(
             q.workspace_id,
             UserId::from_uuid(Uuid::nil()),
             WorkspaceRole::Admin,
         );
+        // The meeting's document choice, when it has one.
+        ctx.allowed_document_ids = q.document_ids.clone();
         let filters = SearchFilters {
             limit: Some(q.top_k as usize),
             ..SearchFilters::default()

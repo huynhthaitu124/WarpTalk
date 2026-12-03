@@ -17,12 +17,17 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let overlayWeb: OverlayWebController
     private let permissions: PermissionsManager
     private let settings: SettingsStore
+    private let context: ProjectContextController
 
     init(capture: NativeCaptureController, copilot: CopilotSessionController, overlay: OverlayController, overlayModel: OverlayModel,
-         overlayWeb: OverlayWebController, permissions: PermissionsManager, settings: SettingsStore) {
+         overlayWeb: OverlayWebController, permissions: PermissionsManager, settings: SettingsStore,
+         context: ProjectContextController? = nil) {
         self.capture = capture; self.copilot = copilot; self.overlay = overlay; self.overlayModel = overlayModel; self.overlayWeb = overlayWeb
         self.permissions = permissions; self.settings = settings
+        let context = context ?? ProjectContextController()
+        self.context = context
         super.init()
+        context.emit = { [weak self] type, payload in self?.dispatch(type, payload) }
         overlayWeb.onClosed = { [weak self] in self?.dispatch("overlay-command", ["command": "closed"]) }
         capture.emit = { [weak self] type, payload in self?.dispatch(type, payload) }
         copilot.emit = { [weak self] type, payload in self?.dispatch(type, payload) }
@@ -155,6 +160,16 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             if let b = r.optBool("hideFromScreenShare") { settings.overlayHiddenFromScreenShare = b; overlayWeb.applySharing() }
             return ["clickThrough": settings.overlayClickThrough, "hideFromScreenShare": settings.overlayHiddenFromScreenShare]
         case "permissions": return permissions.snapshot()
+        // Project folders as meeting context (docs/architecture/local-folder-context.md).
+        case "contextFolders": return context.list()
+        case "addContextFolder": return try await context.add()
+        case "removeContextFolder": return try await context.remove(id: try r.string("id"))
+        case "contextStatus": return try await context.status(id: try r.string("id"))
+        case "attachContext": return try await context.attach(id: r.optString("id"))
+        case "attachedContext": return context.attached()
+        case "contextSearch":
+            let k = Int(r.optDouble("k") ?? 4)
+            return try await context.search(text: try r.string("text"), k: k)
         case "requestPermission":
             switch try r.string("kind") {
             case "microphone": await permissions.requestMicrophone()
@@ -188,6 +203,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
             "overlay": true,
             "overlayWindow": true,
             "copilot": CopilotEngines.isAvailable,   // false: built without `make core`, startCopilotSession fails ENGINE_UNAVAILABLE
+            "projectContext": ProjectContextController.isAvailable,   // contextFolders / contextSearch (same build requirement)
             "inputDevices": DeviceManager.inputDevices().map { ["uid": $0.uid, "name": $0.name] },
             "supportedApps": MeetingAppSpec.all.map { ["name": $0.name, "bundleIds": $0.bundleIDs] },
             "outputDevices": outs.map { ["uid": $0.uid, "name": $0.name, "isVirtual": DeviceManager.isVirtual($0)] },

@@ -4787,6 +4787,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.26.2",
@@ -4797,6 +4798,7 @@ dependencies = [
  "uuid",
  "warptalk-audio",
  "warptalk-ingress",
+ "warptalk-kernel",
  "warptalk-pipeline-runtime",
  "warptalk-stt",
 ]

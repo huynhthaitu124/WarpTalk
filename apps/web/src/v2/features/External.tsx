@@ -30,6 +30,7 @@ import {
 import { errCode, errMsg } from './errors';
 import { historyToMessages } from './meeting/AskPanel';
 import { ASK_MAX_CHARS, useAskHistory, useAssistant } from '@v2/lib/ask';
+import { ADD_FOLDER, useProjectContext } from '@v2/lib/projectContext';
 
 const ExternalCaptions = lazy(() => import('./ExternalCaptions'));
 
@@ -372,11 +373,14 @@ export function ExternalPage() {
   // WarpBot for the copilot window: persisted conversation + the turn in flight, relayed as plain messages.
   const askHistory = useAskHistory(roomId ?? undefined);
   const assistant = useAssistant(roomId ?? '');
+  // Project folder as context: the Mac searches it; only matching snippets reach the server.
+  const projectCtx = useProjectContext(native, roomId, lines, listen);
   const askState = useMemo<OverlayAsk>(() => ({
     busy: assistant.busy,
     messages: [...historyToMessages(askHistory.data?.pages ?? []), ...assistant.local].slice(-60).map((m) => ({
       key: m.key, role: m.role, content: m.content,
       ...(m.status ? { status: m.status } : {}), ...(m.error ? { error: m.error } : {}), ...(m.incomplete ? { incomplete: true } : {}),
+      ...projectSources(m.citations),
     })),
   }), [askHistory.data, assistant.local, assistant.busy]);
   // ---- far side speaking a language outside the meeting's list: the pill offers to add it
@@ -458,8 +462,11 @@ export function ExternalPage() {
       ...(parsed.ok ? { link: link.trim() } : {}),
       ...(endingAt !== null && !roomTerminal ? { endingIn: Math.max(0, Math.ceil((endingAt - now) / 1000)) } : {}),
       ...(langPrompt && !roomTerminal ? { langPrompt } : {}),
+      ...(projectCtx.supported && (projectCtx.folders.length || projectCtx.canAdd)
+        ? { context: { attached: projectCtx.attached, folders: projectCtx.folders.map((f) => ({ id: f.id, label: f.label })) } }
+        : {}),
     };
-  }, [langPrompt, endingAt, endTick, askState, testMode, lines, userId, listen, far, micOn, title, r?.title, roomTerminal, running, roomId, busy, hasRun, live.status.state, live.errors, actionError, captionsState, captionsMsg, suggestionStream.items, suggestionStream.status, followUps.data]);
+  }, [projectCtx.supported, projectCtx.canAdd, projectCtx.attached, projectCtx.folders, langPrompt, endingAt, endTick, askState, testMode, lines, userId, listen, far, micOn, title, r?.title, roomTerminal, running, roomId, busy, hasRun, live.status.state, live.errors, actionError, captionsState, captionsMsg, suggestionStream.items, suggestionStream.status, followUps.data]);
   const overlayStateRef = useRef(overlayState);
   overlayStateRef.current = overlayState;
   useEffect(() => { void native?.pushOverlayState?.(overlayState).catch(() => undefined); }, [native, overlayState]);
@@ -589,9 +596,10 @@ export function ExternalPage() {
         // Suggestion actions carry the hint's context and may run long: the server caps questions at ASK_MAX_CHARS.
         const q = value?.trim().slice(0, ASK_MAX_CHARS);
         if (!roomId || !q) break;
-        void assistant.ask(q, 'meeting+docs');
+        void projectCtx.forAsk(q).then((lc) => assistant.ask(q, 'meeting+docs', undefined, lc));
         break;
       }
+      case 'context': void (value === ADD_FOLDER ? projectCtx.add() : projectCtx.select(value || null)); break;
       case 'askStop': assistant.stop(); break;
       case 'testLine': {
         if (!roomId || !testMode || !value?.trim()) break;
@@ -944,4 +952,10 @@ export function ExternalPage() {
 
 function stateLabel(s: string) {
   return { idle: 'Idle', starting: 'Starting', running: 'Running', stopping: 'Stopping', error: 'Error' }[s] ?? s;
+}
+
+/** Project-file citations of a WarpBot answer, shown as file chips in the pill. */
+function projectSources(citations: { kind: string; label: string }[] | undefined) {
+  const sources = (citations ?? []).filter((c) => c.kind === 'project_file').map((c) => c.label);
+  return sources.length ? { sources } : {};
 }

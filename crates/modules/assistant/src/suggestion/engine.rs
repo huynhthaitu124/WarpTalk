@@ -839,6 +839,7 @@ impl SuggestionEngine {
             room_id: a.room,
             query: a.turn.text.clone(),
             top_k: r.top_k,
+            document_ids: None,
         };
         let fetched = tokio::time::timeout(
             Duration::from_millis(u64::from(r.timeout_ms)),

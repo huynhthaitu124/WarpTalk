@@ -11,6 +11,7 @@ final class AppState: ObservableObject {
     let copilot: CopilotSessionController
     let bridge: NativeBridge
     let web: WebViewModel
+    let updates: UpdateController
 
     init() {
         let settings = SettingsStore()
@@ -28,5 +29,11 @@ final class AppState: ObservableObject {
         self.settings = settings; self.permissions = permissions; self.overlayModel = overlayModel
         self.overlay = overlay; self.capture = capture; self.copilot = copilot; self.bridge = bridge
         self.web = WebViewModel(settings: settings, bridge: bridge)
+        self.updates = UpdateController()
+        // After the first window is up: one install in /Applications, no stray copies (see InstallLocation).
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1))
+            InstallLocation.checkOnLaunch()
+        }
     }
 }

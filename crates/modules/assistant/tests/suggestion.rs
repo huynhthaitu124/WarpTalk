@@ -198,7 +198,12 @@ struct H {
     doc: Mutex<Value>,
 }
 
-async fn harness_with(knowledge: Arc<dyn KnowledgeRetriever>, config: Value) -> Option<H> {
+async fn harness_with(knowledge: Arc<dyn KnowledgeRetriever>, mut config: Value) -> Option<H> {
+    // Tests drive turns back to back; the production decide gate would throttle them.
+    if let Some(obj) = config.as_object_mut() {
+        obj.entry("decide_gate")
+            .or_insert_with(|| json!({"enabled": false}));
+    }
     let (Ok(db), Ok(redis_url)) = (std::env::var("DATABASE_URL"), std::env::var("REDIS_URL"))
     else {
         println!("skipping: DATABASE_URL / REDIS_URL not set");
