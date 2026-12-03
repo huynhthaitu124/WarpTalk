@@ -64,7 +64,8 @@ final class CallDetectionTests: XCTestCase {
     func testBrowserUsingMicOnAnotherTabAsksForURLs() {
         XCTAssertTrue(CallWindows.needsTabURLs(titles: nil, usingMic: false))
         XCTAssertTrue(CallWindows.needsTabURLs(titles: ["Inbox - Gmail"], usingMic: true))
-        XCTAssertFalse(CallWindows.needsTabURLs(titles: ["Inbox - Gmail"], usingMic: false))
+        XCTAssertTrue(CallWindows.needsTabURLs(titles: ["Inbox - Gmail"], usingMic: false))
+        XCTAssertFalse(CallWindows.needsTabURLs(titles: ["Meet - abc-defg-hij"], usingMic: false))
         XCTAssertFalse(CallWindows.needsTabURLs(titles: ["Weekly sync | Microsoft Teams"], usingMic: true))
     }
 
@@ -84,9 +85,21 @@ final class CallDetectionTests: XCTestCase {
         XCTAssertNil(CallWindows.detect(bundleID: chrome, titles: nil, tabURLs: nil, usingMic: true).open)
     }
 
-    func testSplitOsascriptURLs() {
-        XCTAssertEqual(BrowserTabs.splitURLs("https://a.com/, missing value, https://teams.microsoft.com/v2/\n"),
-                       ["https://a.com/", "https://teams.microsoft.com/v2/"])
+    func testParseOsascriptTabs() {
+        XCTAssertEqual(BrowserTabs.parseTabs("https://a.com/\tA, b\nmissing value\tx\nhttps://meet.google.com/abc-defg-hij\tMeet - abc-defg-hij\n"),
+                       [.init(url: "https://a.com/", title: "A, b"),
+                        .init(url: "https://meet.google.com/abc-defg-hij", title: "Meet - abc-defg-hij")])
+    }
+
+    func testMutedMeetBehindAnotherTabStaysOpen() {
+        let c = CallWindows.detect(bundleID: chrome, titles: ["Talk - YouTube"],
+                                   tabURLs: ["https://youtube.com/watch", "https://meet.google.com/abc-defg-hij"],
+                                   tabTitles: ["Talk - YouTube", "Meet - abc-defg-hij"], usingMic: false)
+        XCTAssertEqual(c, .init(open: true, code: "abc-defg-hij", provider: "google_meet"))
+        // The left-the-meeting page keeps the URL but not the call title.
+        let left = CallWindows.detect(bundleID: chrome, titles: ["Talk - YouTube"],
+                                      tabURLs: ["https://meet.google.com/abc-defg-hij"], tabTitles: ["Meet"], usingMic: false)
+        XCTAssertEqual(left.open, false)
     }
 
     func testZoomUnchanged() {
