@@ -124,6 +124,9 @@ struct Job {
     text: JoinHandle<Option<String>>,
     hint: Option<String>,
     speech_ms: u32,
+    /// Length of the audio sent, previous turn's tail included: the guard's budget, since the
+    /// model transcribes all of it (VAD speech time undercounts overlapped or fast speech).
+    audio_ms: u32,
     /// The audio starts with the previous turn's tail: trim words repeating its text.
     overlapped: bool,
 }
@@ -261,6 +264,7 @@ impl SttSession for FileSession {
                 text,
                 hint,
                 speech_ms,
+                audio_ms: (samples as u64 * 1000 / RATE as u64) as u32,
                 overlapped,
             })
             .map_err(|_| SttError::Closed)?;
@@ -289,6 +293,9 @@ async fn emit_loop(
     wait: Duration,
 ) {
     let mut recent: VecDeque<String> = VecDeque::new();
+    // Last text the model returned, kept even when the turn was rejected or dropped, so the next
+    // turn's overlapped tail is still trimmed (one rejection must not cascade into the next).
+    let mut last_raw: Option<String> = None;
     while let Some(job) = rx.recv().await {
         let text = match tokio::time::timeout(wait, job.text).await {
             Ok(Ok(t)) => t,
@@ -314,14 +321,22 @@ async fn emit_loop(
             );
         }
         // Drop the words the previous turn's tail repeated.
-        let text = match (text, job.overlapped, recent.back()) {
+        let prev = std::mem::replace(&mut last_raw, text.clone());
+        let text = match (text, job.overlapped, prev) {
             (Some(t), true, Some(prev)) => {
-                let trimmed = trim_overlap(prev, &t);
+                let trimmed = trim_overlap(&prev, &t);
                 (!trimmed.is_empty()).then_some(trimmed)
             }
             (t, _, _) => t,
         };
-        let segment = text.and_then(|t| labeller.segment(&t, job.hint.as_deref(), job.speech_ms));
+        let segment = text.and_then(|t| {
+            labeller.segment(
+                &t,
+                job.hint.as_deref(),
+                job.speech_ms,
+                job.speech_ms.max(job.audio_ms),
+            )
+        });
         let segment = segment.filter(|(t, _)| {
             // The file model sometimes returns the previous turn again (audio padding overlap).
             let repeat = recent.iter().any(|r| r == t);
@@ -425,13 +440,20 @@ impl Labeller {
         text: &str,
         hint: Option<&str>,
         speech_ms: u32,
+        audio_ms: u32,
     ) -> Option<(String, String)> {
         let hint = hint
             .map(base_language)
             .filter(|h| !h.is_empty() && h != "auto");
         let candidates = self.candidates();
-        if let Err(why) = guard::check_with(text, Some(speech_ms), hint.as_deref(), &candidates) {
-            info!(text, ?why, speech_ms, "stt file mode: turn rejected");
+        if let Err(why) = guard::check_with(text, Some(audio_ms), hint.as_deref(), &candidates) {
+            info!(
+                text,
+                ?why,
+                speech_ms,
+                audio_ms,
+                "stt file mode: turn rejected"
+            );
             return None;
         }
         if hallucinated(text) {
@@ -457,11 +479,11 @@ mod tests {
     fn labeller_uses_hint_and_guess() {
         let mut l = Labeller::new(vec![]);
         let (_, lang) = l
-            .segment("Xin chào mọi người hôm nay", None, 2_000)
+            .segment("Xin chào mọi người hôm nay", None, 2_000, 2_000)
             .unwrap();
         assert_eq!(lang, "vi");
         let (_, lang) = l
-            .segment("Today we talk about agents", Some("en-US"), 2_000)
+            .segment("Today we talk about agents", Some("en-US"), 2_000, 2_000)
             .unwrap();
         assert_eq!(lang, "en");
     }
@@ -469,11 +491,14 @@ mod tests {
     #[test]
     fn labeller_drops_noise() {
         let mut l = Labeller::new(vec!["en".into()]);
-        assert!(l.segment("Thanks for watching!", None, 3_000).is_none());
-        assert!(l.segment("それ kiểu sách", None, 800).is_none());
+        assert!(
+            l.segment("Thanks for watching!", None, 3_000, 3_000)
+                .is_none()
+        );
+        assert!(l.segment("それ kiểu sách", None, 800, 800).is_none());
         // Far more text than the audio could hold.
         let long = "word ".repeat(60);
-        assert!(l.segment(long.trim(), Some("en"), 1_000).is_none());
+        assert!(l.segment(long.trim(), Some("en"), 1_000, 1_000).is_none());
     }
 
     #[test]
@@ -538,6 +563,7 @@ mod tests {
             text,
             hint: Some("en".into()),
             speech_ms: 3_000,
+            audio_ms: 3_000,
             overlapped: false,
         };
         jobs.send(job(0, slow)).unwrap();
