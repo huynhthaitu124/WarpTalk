@@ -335,7 +335,7 @@ export function OverlayPage() {
         .wt-native .wt-glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
         .wt-native .wt-glass::before, .wt-native .wt-glass::after { display: none; }
         .wt-native .wt-pill { background: transparent; box-shadow: none; }
-        .wt-native .wt-glass-card { background: rgba(0,0,0,.08); box-shadow: none; }
+        .wt-native .wt-glass-card { background: transparent; box-shadow: none; }
         .wt-native .wt-glass:hover { filter: none; }
         .wt-dots { animation: wt-spin 1s steps(8) infinite; transform-origin: center; }
         @keyframes wt-spin { to { transform: rotate(360deg); } }

@@ -128,11 +128,13 @@ final class OverlayWebController: NSObject, WKNavigationDelegate, NSWindowDelega
 
     private static func makeGlass(pill: Bool) -> NSView {
         if #available(macOS 26.0, *) {
+            // Siri-style: .clear glass (strong edge refraction, see-through) under a vertical smoke
+            // gradient, dark at the top where the text starts and clear at the bottom so the
+            // refraction and the desktop show through. A flat heavy tint would hide the refraction.
             let g = NSGlassEffectView()
-            // Both use .regular (frosted: a light blur so the card is not see-through) with a
-            // light smoke tint; a heavier tint hides the edge refraction, so keep it low.
-            g.style = .regular
-            g.tintColor = NSColor(white: 0, alpha: pill ? 0.38 : 0.26)
+            g.style = .clear
+            g.tintColor = nil
+            g.contentView = SmokeGradientView(top: pill ? 0.62 : 0.68, bottom: pill ? 0.22 : 0.06)
             if #available(macOS 27.0, *) { g.effectIsInteractive = pill }
             return g
         }
@@ -149,6 +151,9 @@ final class OverlayWebController: NSObject, WKNavigationDelegate, NSWindowDelega
         let radius = CGFloat(r)
         if #available(macOS 26.0, *), let g = v as? NSGlassEffectView {
             if g.cornerRadius != radius { g.cornerRadius = radius }
+            if let smoke = g.contentView, smoke.layer?.cornerRadius != radius {
+                smoke.layer?.cornerRadius = radius
+            }
         } else if v.layer?.cornerRadius != radius {
             v.layer?.cornerRadius = radius
         }
@@ -359,4 +364,44 @@ private final class CopilotPanel: NSPanel {
     @objc func _hasActiveAppearance() -> Bool { true }
     @objc func _hasActiveAppearanceIgnoringKeyFocus() -> Bool { true }
     @objc func _hasKeyAppearance() -> Bool { true }
+}
+
+/// Black smoke fading from `top` to `bottom` opacity, drawn inside a glass view (its content view
+/// fills the glass shape).
+private final class SmokeGradientView: NSView {
+    private let top: CGFloat
+    private let bottom: CGFloat
+
+    init(top: CGFloat, bottom: CGFloat) {
+        self.top = top
+        self.bottom = bottom
+        super.init(frame: .zero)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func makeBackingLayer() -> CALayer {
+        let g = CAGradientLayer()
+        // Eased stops: the top stays dark through the first lines, then clears quickly.
+        g.colors = [
+            NSColor(white: 0, alpha: top).cgColor,
+            NSColor(white: 0, alpha: top * 0.8).cgColor,
+            NSColor(white: 0, alpha: (top + bottom) / 2).cgColor,
+            NSColor(white: 0, alpha: bottom).cgColor,
+        ]
+        g.locations = [0, 0.3, 0.6, 1]
+        // Unflipped layer: y = 1 is the visual top.
+        g.startPoint = CGPoint(x: 0.5, y: 1)
+        g.endPoint = CGPoint(x: 0.5, y: 0)
+        g.masksToBounds = true
+        g.cornerCurve = .continuous
+        return g
+    }
+
+    override var isFlipped: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
