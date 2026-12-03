@@ -9,12 +9,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{debug, info};
+use tracing::{info, warn};
 use warptalk_pipeline_runtime::{
     CommitRequest, SessionParams, SpeechToText, SttError, SttEvent, SttSegment, SttSession,
 };
@@ -33,6 +33,12 @@ pub const PARTIAL_EVERY_S: f32 = 2.5;
 pub const PARTIAL_WINDOW_S: usize = 20;
 /// File model used when `final_model` is not set.
 pub const DEFAULT_FILE_MODEL: &str = "gpt-4o-mini-transcribe";
+/// Tail of the previous turn (seconds) prepended to a turn that starts right after it (a cap
+/// split or a VAD cut mid-sentence): the file model drops words clipped at an audio edge, so the
+/// words at the cut are transcribed again here and the repeat is trimmed against the previous text.
+pub const OVERLAP_S: f32 = 1.5;
+/// A turn starting within this much of the previous turn's last speech counts as a cut.
+const BACK_TO_BACK: Duration = Duration::from_millis(600);
 /// A turn at least this long establishes the speaker's language (same as the realtime path).
 const ESTABLISH_MIN_SPEECH_MS: u32 = 1_500;
 
@@ -95,6 +101,8 @@ impl SpeechToText for OpenAiFileStt {
             sink,
             buf: Vec::new(),
             since_partial: 0,
+            prev_tail: Vec::new(),
+            prev_end: None,
             turn: Arc::new(AtomicU64::new(0)),
             partial_busy: Arc::new(AtomicBool::new(false)),
             latest,
@@ -116,6 +124,8 @@ struct Job {
     text: JoinHandle<Option<String>>,
     hint: Option<String>,
     speech_ms: u32,
+    /// The audio starts with the previous turn's tail: trim words repeating its text.
+    overlapped: bool,
 }
 
 struct FileSession {
@@ -126,6 +136,10 @@ struct FileSession {
     buf: Vec<f32>,
     /// Samples fed since the last partial request.
     since_partial: usize,
+    /// Last [`OVERLAP_S`] of the previous committed turn's audio.
+    prev_tail: Vec<f32>,
+    /// When the previous committed turn's speech ended.
+    prev_end: Option<Instant>,
     /// Current turn; bumped at commit / discard so late partials of an old turn are dropped.
     turn: Arc<AtomicU64>,
     partial_busy: Arc<AtomicBool>,
@@ -207,15 +221,47 @@ impl SttSession for FileSession {
         let hint = req.utterance.lang.clone().or_else(|| self.lang.clone());
         let language = self.language(hint.as_deref());
         let pass = self.pass.clone();
-        let audio = req.utterance.audio.clone();
-        let text =
-            tokio::spawn(async move { pass.transcribe(&audio, language.as_deref(), None).await });
+        // A gated chunk that already showed live text is committed without audio: use what was
+        // streamed for this turn.
+        let mut audio: Vec<f32> = if req.utterance.audio.is_empty() {
+            std::mem::take(&mut self.buf)
+        } else {
+            req.utterance.audio.to_vec()
+        };
+        let stamps = &req.utterance.stamps;
+        let overlapped = !self.prev_tail.is_empty()
+            && !audio.is_empty()
+            && self.prev_end.is_some_and(|end| {
+                stamps.audio_arrived.saturating_duration_since(end) < BACK_TO_BACK
+            });
+        let tail_len = ((OVERLAP_S * RATE as f32) as usize).min(audio.len());
+        let tail = audio[audio.len() - tail_len..].to_vec();
+        if overlapped {
+            let mut joined = std::mem::take(&mut self.prev_tail);
+            joined.extend_from_slice(&audio);
+            audio = joined;
+        }
+        self.prev_tail = tail;
+        self.prev_end = stamps.speech_end.or(Some(stamps.audio_arrived));
+        let speech_ms = req.utterance.speech_ms;
+        let samples = audio.len();
+        let text = tokio::spawn(async move {
+            let text = pass.transcribe(&audio, language.as_deref(), None).await;
+            if text.is_none() {
+                warn!(
+                    samples,
+                    speech_ms, "stt file mode: transcription returned no text"
+                );
+            }
+            text
+        });
         self.jobs
             .send(Job {
                 turn,
                 text,
                 hint,
-                speech_ms: req.utterance.speech_ms,
+                speech_ms,
+                overlapped,
             })
             .map_err(|_| SttError::Closed)?;
         self.next_turn();
@@ -246,7 +292,11 @@ async fn emit_loop(
     while let Some(job) = rx.recv().await {
         let text = match tokio::time::timeout(wait, job.text).await {
             Ok(Ok(t)) => t,
-            _ => None,
+            Ok(Err(_)) => None,
+            Err(_) => {
+                warn!(turn = job.turn, "stt file mode: transcription timed out");
+                None
+            }
         };
         // The request failed or timed out: the last partial of this turn is better than nothing.
         let text = text.or_else(|| {
@@ -256,12 +306,27 @@ async fn emit_loop(
                 .filter(|l| l.turn == job.turn && !l.text.is_empty())
                 .map(|l| l.text.clone())
         });
+        if text.is_none() {
+            warn!(
+                turn = job.turn,
+                speech_ms = job.speech_ms,
+                "stt file mode: turn lost (no final, no partial)"
+            );
+        }
+        // Drop the words the previous turn's tail repeated.
+        let text = match (text, job.overlapped, recent.back()) {
+            (Some(t), true, Some(prev)) => {
+                let trimmed = trim_overlap(prev, &t);
+                (!trimmed.is_empty()).then_some(trimmed)
+            }
+            (t, _, _) => t,
+        };
         let segment = text.and_then(|t| labeller.segment(&t, job.hint.as_deref(), job.speech_ms));
         let segment = segment.filter(|(t, _)| {
             // The file model sometimes returns the previous turn again (audio padding overlap).
             let repeat = recent.iter().any(|r| r == t);
             if repeat {
-                debug!(text = %t, "stt file mode: repeated turn dropped");
+                info!(text = %t, "stt file mode: repeated turn dropped");
             }
             !repeat
         });
@@ -286,6 +351,47 @@ async fn emit_loop(
             return;
         }
     }
+}
+
+/// Most words compared when trimming an overlap.
+const OVERLAP_MAX_WORDS: usize = 10;
+/// Leading words of the new text skipped while looking for the overlap: the tail can start
+/// mid-word, which the model transcribes as a stray word.
+const OVERLAP_SKIP_WORDS: usize = 2;
+
+/// `text` without its leading words that repeat the end of `prev` (the overlapped tail). Words
+/// compare lower-case without punctuation; stray leading words before the match are dropped too.
+/// No match: `text` unchanged.
+fn trim_overlap(prev: &str, text: &str) -> String {
+    let key = |w: &str| {
+        w.chars()
+            .filter(|c| c.is_alphanumeric() || *c == '\'')
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let p: Vec<String> = prev
+        .split_whitespace()
+        .map(key)
+        .filter(|w| !w.is_empty())
+        .collect();
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    let t: Vec<String> = raw.iter().map(|w| key(w)).collect();
+    for k in (1..=OVERLAP_MAX_WORDS.min(p.len()).min(t.len())).rev() {
+        let end = &p[p.len() - k..];
+        for skip in 0..=OVERLAP_SKIP_WORDS {
+            if skip + k > t.len() {
+                break;
+            }
+            // A lone common word is too weak a match to skip words for.
+            if k == 1 && (skip > 0 || end[0].chars().count() < 4) {
+                continue;
+            }
+            if t[skip..skip + k] == *end {
+                return raw[skip + k..].join(" ");
+            }
+        }
+    }
+    text.to_string()
 }
 
 /// Labels a turn's language and guards it, like the realtime path does.
@@ -325,11 +431,11 @@ impl Labeller {
             .filter(|h| !h.is_empty() && h != "auto");
         let candidates = self.candidates();
         if let Err(why) = guard::check_with(text, Some(speech_ms), hint.as_deref(), &candidates) {
-            debug!(text, ?why, "stt file mode: turn rejected");
+            info!(text, ?why, speech_ms, "stt file mode: turn rejected");
             return None;
         }
         if hallucinated(text) {
-            debug!(text, "stt file mode: invented phrase dropped");
+            info!(text, "stt file mode: invented phrase dropped");
             return None;
         }
         let label = hint.unwrap_or_else(|| guess_language(text).to_string());
@@ -371,6 +477,34 @@ mod tests {
     }
 
     #[test]
+    fn trims_repeated_tail_words() {
+        // The model re-heard the clipped words at the cut: keep only what is new.
+        assert_eq!(
+            trim_overlap(
+                "people like Bret Taylor, who famously...",
+                "who famously rewrote all of Google Maps in a weekend."
+            ),
+            "rewrote all of Google Maps in a weekend."
+        );
+        // A stray partial word before the match is dropped too.
+        assert_eq!(
+            trim_overlap(
+                "how to maintain or",
+                "Ning maintain or even improve the quality"
+            ),
+            "even improve the quality"
+        );
+        // No overlap: unchanged; a lone short word never counts.
+        assert_eq!(
+            trim_overlap("we shipped it", "Then the team grew"),
+            "Then the team grew"
+        );
+        assert_eq!(trim_overlap("this is it", "it works"), "it works");
+        // Everything repeated: nothing left.
+        assert_eq!(trim_overlap("keep it simple", "keep it simple."), "");
+    }
+
+    #[test]
     fn partial_filter() {
         assert!(partial_ok(
             "We built an agent that works on code",
@@ -404,6 +538,7 @@ mod tests {
             text,
             hint: Some("en".into()),
             speech_ms: 3_000,
+            overlapped: false,
         };
         jobs.send(job(0, slow)).unwrap();
         jobs.send(job(1, failed)).unwrap();
