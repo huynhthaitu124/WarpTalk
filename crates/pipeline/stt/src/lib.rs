@@ -33,6 +33,7 @@
 mod config;
 pub mod context;
 pub mod far_side_dedupe;
+pub mod file_mode;
 pub mod final_pass;
 pub mod guard;
 pub mod lang;
@@ -44,6 +45,7 @@ pub mod turns;
 pub mod upsample;
 
 pub use config::{LogprobFilter, OpenAiSttConfig, base_language};
+pub use file_mode::OpenAiFileStt;
 pub use lang::{Detected, Dominant, LangDetectConfig, detect, resolve_language};
 pub use pool::{PoolStats, WarmPool, WarmSocket, connect};
 pub use session::{OpenAiRealtimeStt, SessionHints, encode_pcm16_24k};

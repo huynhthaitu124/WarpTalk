@@ -42,7 +42,7 @@ use warptalk_pipeline_runtime::{PipelineConfig, SpeechToText};
 use warptalk_settings::{
     NS_PIPELINE, PipelineSettings, ScopeChain, SettingsStore, Validate, register_defaults,
 };
-use warptalk_stt::{OpenAiRealtimeStt, OpenAiSttConfig};
+use warptalk_stt::{OpenAiFileStt, OpenAiRealtimeStt, OpenAiSttConfig};
 use warptalk_telemetry::{LogFormat, init_metrics, init_tracing};
 use warptalk_tts::testing::{FakeCatalog, FakeCloner};
 use warptalk_tts::{
@@ -382,6 +382,17 @@ async fn build_stt(
                 "" | "off" | "none"
             );
             cfg.final_model = (!off).then(|| model.trim().to_string());
+        }
+        let file_mode = app
+            .stt_mode
+            .as_deref()
+            .is_some_and(|m| m.trim().eq_ignore_ascii_case("file"));
+        if file_mode {
+            if let Some(stt) = OpenAiFileStt::new(&cfg) {
+                info!("STT_MODE=file: pseudo-live STT on the file endpoint (no realtime socket)");
+                return Ok(Arc::new(stt));
+            }
+            warn!("STT_MODE=file but the file STT could not start; using realtime");
         }
         let stt = Arc::new(OpenAiRealtimeStt::new(cfg));
         let warm = stt.warm_up().await;

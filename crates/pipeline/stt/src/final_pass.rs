@@ -155,6 +155,12 @@ pub fn accept(final_text: &str, live: &[String]) -> bool {
     scripts(final_text).iter().all(|s| live_scripts.contains(s))
 }
 
+/// Whether `text` carries a phrase the file models invent on noise or music.
+pub fn hallucinated(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    HALLUCINATIONS.iter().any(|h| lower.contains(h))
+}
+
 /// Whether `text` (3+ words) is a word-for-word piece of `recent`: a model returning part of its
 /// prompt instead of transcribing.
 pub fn echoes(text: &str, recent: &str) -> bool {
