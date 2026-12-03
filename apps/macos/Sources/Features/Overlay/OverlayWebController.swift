@@ -128,13 +128,12 @@ final class OverlayWebController: NSObject, WKNavigationDelegate, NSWindowDelega
 
     private static func makeGlass(pill: Bool) -> NSView {
         if #available(macOS 26.0, *) {
-            // Siri-style: .clear glass (strong edge refraction, see-through) under a vertical smoke
-            // gradient, dark at the top where the text starts and clear at the bottom so the
-            // refraction and the desktop show through. A flat heavy tint would hide the refraction.
+            // Siri-style: .regular glass (milder refraction than .clear) under a vertical smoke
+            // gradient, deep black at the top where the text starts and clear at the bottom.
             let g = NSGlassEffectView()
-            g.style = .clear
+            g.style = .regular
             g.tintColor = nil
-            g.contentView = SmokeGradientView(top: pill ? 0.62 : 0.68, bottom: pill ? 0.22 : 0.06)
+            g.contentView = SmokeGradientView(top: pill ? 0.8 : 0.86, bottom: pill ? 0.24 : 0.08)
             if #available(macOS 27.0, *) { g.effectIsInteractive = pill }
             return g
         }
@@ -388,11 +387,11 @@ private final class SmokeGradientView: NSView {
         // Eased stops: the top stays dark through the first lines, then clears quickly.
         g.colors = [
             NSColor(white: 0, alpha: top).cgColor,
-            NSColor(white: 0, alpha: top * 0.8).cgColor,
+            NSColor(white: 0, alpha: top * 0.92).cgColor,
             NSColor(white: 0, alpha: (top + bottom) / 2).cgColor,
             NSColor(white: 0, alpha: bottom).cgColor,
         ]
-        g.locations = [0, 0.3, 0.6, 1]
+        g.locations = [0, 0.35, 0.65, 1]
         // Unflipped layer: y = 1 is the visual top.
         g.startPoint = CGPoint(x: 0.5, y: 1)
         g.endPoint = CGPoint(x: 0.5, y: 0)
