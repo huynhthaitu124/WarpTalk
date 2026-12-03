@@ -660,14 +660,10 @@ function mergeLines(lines: OverlayLine[], myLang: string, now = Date.now()): Vie
 function SmoothText({ text, className }: { text: string; className?: string }) {
   const [shown, setShown] = useState(text.length);
   const shownRef = useRef(text.length);
-  const prevText = useRef(text);
   useEffect(() => {
-    const prev = prevText.current;
-    prevText.current = text;
-    let common = 0;
-    const max = Math.min(prev.length, text.length);
-    while (common < max && prev[common] === text[common]) common += 1;
-    let n = Math.min(shownRef.current, common);
+    // A rewrite (the final re-transcription replacing live text) swaps in place: what was already
+    // on screen stays revealed, and only text beyond it types in.
+    let n = Math.min(shownRef.current, text.length);
     const instant = n >= text.length || !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     let raf = 0;
     const step = () => {

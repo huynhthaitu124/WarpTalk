@@ -131,6 +131,12 @@ pub fn accept(final_text: &str, live: &[String]) -> bool {
     if final_chars > live_chars * 3 + 60 {
         return false;
     }
+    // Far shorter: the file model skipped a clause the live text has (it does that on turns cut
+    // mid-sentence); losing words is worse than a misheard one.
+    let (live_words, final_words) = (words(&live_text).len(), words(final_text).len());
+    if live_words >= 5 && final_words * 10 < live_words * 6 {
+        return false;
+    }
     let lower = final_text.to_lowercase();
     let live_lower = live_text.to_lowercase();
     if HALLUCINATIONS
@@ -142,6 +148,30 @@ pub fn accept(final_text: &str, live: &[String]) -> bool {
     // A script the live text did not have (Japanese, Hebrew… on noise or music): keep the live one.
     let live_scripts = scripts(&live_text);
     scripts(final_text).iter().all(|s| live_scripts.contains(s))
+}
+
+/// Whether `text` (3+ words) is a word-for-word piece of `recent`: a model returning part of its
+/// prompt instead of transcribing.
+pub fn echoes(text: &str, recent: &str) -> bool {
+    let t = words(text);
+    if t.len() < 3 {
+        return false;
+    }
+    let r = words(recent);
+    r.windows(t.len()).any(|w| w == t.as_slice())
+}
+
+/// Lowercased words without punctuation.
+fn words(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '\'')
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
 }
 
 /// Coarse writing systems of a text: Latin (incl. Vietnamese) is 0, others by Unicode block.
@@ -237,6 +267,31 @@ mod tests {
         assert!(!accept("שוב.", &["Again.".to_string()]));
         assert!(!accept("加油", &["Go on".to_string()]));
         assert!(accept("お疲れ様です。", &["おつかれさまです".to_string()]));
+    }
+
+    #[test]
+    fn rejects_a_final_that_drops_a_clause() {
+        let live = vec![
+            "And so the quality of the input really matters, and it just so happens that your codebase is one of the largest.".to_string(),
+        ];
+        assert!(!accept(
+            "So the quality of the input really matters.",
+            &live
+        ));
+        assert!(accept(
+            "And so the quality of the input really matters, and it just so happens that your code base is one of the largest inputs.",
+            &live
+        ));
+    }
+
+    #[test]
+    fn detects_an_echo_of_the_prompt() {
+        let recent = "with a little bit of pose required judgement Let's start with the codebase.";
+        assert!(echoes("a little bit of pose required", recent));
+        assert!(echoes("With a little bit of pose, required.", recent));
+        assert!(!echoes("a little bit of prose", "nothing like it here"));
+        assert!(!echoes("Let's start", recent));
+        assert!(!echoes("start with the garden", recent));
     }
 
     #[test]

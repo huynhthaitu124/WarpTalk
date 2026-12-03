@@ -26,7 +26,7 @@ use tracing::{debug, warn};
 use warptalk_audio::{SAMPLE_RATE_16K, f32_to_i16, resample};
 
 use crate::context::{RollingContext, compose_prompt, languages_line};
-use crate::final_pass::{FinalPass, accept};
+use crate::final_pass::{FinalPass, accept, echoes};
 use crate::upsample::Upsampler16To24;
 use warptalk_pipeline_runtime::{
     CommitRequest, SessionParams, SpeechToText, SttError, SttEvent, SttMode, SttSegment, SttSession,
@@ -317,11 +317,9 @@ impl SttSession for OpenAiSession {
         let job = self.final_pass.clone().map(|fp| {
             let audio = req.utterance.audio.clone();
             let language = hint.as_deref().map(base_language);
-            let prompt = {
-                let mut c = self.context.lock().unwrap_or_else(PoisonError::into_inner);
-                let tail = c.snapshot(Instant::now());
-                compose_prompt(self.base_prompt.as_deref(), &tail)
-            };
+            // Vocabulary only: given the transcript so far as a prompt, the file model echoes
+            // it back ("a little bit of prose required" three times) and drops the new words.
+            let prompt = self.base_prompt.clone();
             tokio::spawn(async move {
                 fp.transcribe(&audio, language.as_deref(), prompt.as_deref())
                     .await
@@ -517,7 +515,11 @@ async fn emit_loop(
         let events = match item {
             Emit::Event(ev) => vec![ev],
             Emit::Turn(turn, ok) => {
-                let mut evs: Vec<SttEvent> = resolve_turn(turn)
+                let recent = context
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .snapshot(Instant::now());
+                let mut evs: Vec<SttEvent> = resolve_turn(turn, &recent)
                     .await
                     .into_iter()
                     .map(SttEvent::Segment)
@@ -544,7 +546,7 @@ async fn emit_loop(
 
 /// The segments a held turn ends with: its final text as one segment when the live model heard
 /// something and the final looks sane, else the live segments unchanged.
-async fn resolve_turn(turn: HeldTurn) -> Vec<SttSegment> {
+async fn resolve_turn(turn: HeldTurn, recent: &str) -> Vec<SttSegment> {
     let HeldTurn { job, segments } = turn;
     let Some(job) = job else {
         return segments;
@@ -554,24 +556,35 @@ async fn resolve_turn(turn: HeldTurn) -> Vec<SttSegment> {
         job.abort();
         return segments;
     }
+    let heard: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
+    let lang = segments
+        .iter()
+        .max_by_key(|s| s.text.chars().count())
+        .map(|s| s.lang.clone())
+        .unwrap_or_default();
+    // The live model is prompted with the transcript so far and, on a turn it cannot make out,
+    // sometimes returns a piece of it: that is not new speech.
+    let kept: Vec<SttSegment> = segments
+        .into_iter()
+        .filter(|s| !echoes(&s.text, recent))
+        .collect();
+    let live: Vec<String> = if kept.is_empty() {
+        heard.clone()
+    } else {
+        kept.iter().map(|s| s.text.clone()).collect()
+    };
     let final_text = match tokio::time::timeout(FINAL_WAIT, job).await {
         Ok(Ok(t)) => t,
         _ => None,
     };
-    let live: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
     match final_text {
-        Some(text) if accept(&text, &live) => {
-            let lang = segments
-                .iter()
-                .max_by_key(|s| s.text.chars().count())
-                .map(|s| s.lang.clone())
-                .unwrap_or_default();
-            debug!(live = %live.join(" "), r#final = %text, "stt final re-transcription used");
+        Some(text) if accept(&text, &live) && !echoes(&text, recent) => {
+            debug!(live = %heard.join(" "), r#final = %text, "stt final re-transcription used");
             vec![SttSegment::new(text, lang, None, false)]
         }
         other => {
-            debug!(live = %live.join(" "), r#final = ?other, "stt final re-transcription not used");
-            segments
+            debug!(live = %heard.join(" "), r#final = ?other, kept = kept.len(), "stt final re-transcription not used");
+            kept
         }
     }
 }

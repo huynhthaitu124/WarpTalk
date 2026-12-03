@@ -56,7 +56,7 @@ impl Default for OpenAiSttConfig {
             max_socket_age_s: 50 * 60,
             min_socket_remaining_s: 20 * 60,
             request_logprobs: None,
-            final_model: Some("gpt-4o-transcribe".into()),
+            final_model: Some("gpt-4o-mini-transcribe".into()),
             final_url: "https://api.openai.com/v1/audio/transcriptions".into(),
             final_timeout_ms: 8_000,
         }
