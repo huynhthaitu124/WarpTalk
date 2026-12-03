@@ -137,6 +137,11 @@ pub fn accept(final_text: &str, live: &[String]) -> bool {
     if live_words >= 5 && final_words * 10 < live_words * 6 {
         return false;
     }
+    // A different sentence altogether (the file model heard another part of the audio, or made
+    // one up): a correction fixes a few misheard words, it keeps most of what was heard live.
+    if live_words >= 4 && overlap(&live_text, final_text) < 4 {
+        return false;
+    }
     let lower = final_text.to_lowercase();
     let live_lower = live_text.to_lowercase();
     if HALLUCINATIONS
@@ -159,6 +164,18 @@ pub fn echoes(text: &str, recent: &str) -> bool {
     }
     let r = words(recent);
     r.windows(t.len()).any(|w| w == t.as_slice())
+}
+
+/// Tenths (0..=10, rounded down) of the live words found in the final, comparing word stems (first 4 chars, so "work"/"works" and "codebase"/"code" match).
+fn overlap(live: &str, final_text: &str) -> usize {
+    let stem = |w: &String| w.chars().take(4).collect::<String>();
+    let live: Vec<String> = words(live).iter().map(stem).collect();
+    if live.is_empty() {
+        return 10;
+    }
+    let fin: Vec<String> = words(final_text).iter().map(stem).collect();
+    let hit = live.iter().filter(|w| fin.contains(w)).count();
+    hit * 10 / live.len()
 }
 
 /// Lowercased words without punctuation.
@@ -263,7 +280,8 @@ mod tests {
         let live = vec!["Xin chào mọi người".to_string()];
         assert!(!accept("こんにちは皆さん", &live));
         assert!(accept("Xin chào mọi người.", &live));
-        assert!(accept("Hello everyone.", &live));
+        // Same script but a translation, not a transcription: nothing in common with the live text.
+        assert!(!accept("Hello everyone.", &live));
         assert!(!accept("שוב.", &["Again.".to_string()]));
         assert!(!accept("加油", &["Go on".to_string()]));
         assert!(accept("お疲れ様です。", &["おつかれさまです".to_string()]));
@@ -280,6 +298,22 @@ mod tests {
         ));
         assert!(accept(
             "And so the quality of the input really matters, and it just so happens that your code base is one of the largest inputs.",
+            &live
+        ));
+    }
+
+    #[test]
+    fn rejects_a_final_unrelated_to_the_live_text() {
+        let live = vec![
+            "Validation, both runtime and formal, are great tools to layer on to find bugs"
+                .to_string(),
+        ];
+        assert!(!accept(
+            "So whenever you are crafting your agent, think about a deterministic check here.",
+            &live
+        ));
+        assert!(accept(
+            "Validation, both runtime and formal, are great tools to layer on to find bugs.",
             &live
         ));
     }
