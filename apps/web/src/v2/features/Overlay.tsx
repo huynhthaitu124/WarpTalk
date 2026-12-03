@@ -329,6 +329,15 @@ export function OverlayPage() {
           background: rgba(255,255,255,.10);
           box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px rgba(255,255,255,.10);
         }
+        /* Siri answer text: medium white body, tight leading, small tracked uppercase section heads. */
+        .wt-siri { text-shadow: 0 1px 2px rgba(0,0,0,.35); }
+        .wt-siri strong { font-weight: 650; }
+        .wt-siri h4 { margin-top: 0; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: rgba(255,255,255,.88); }
+        .wt-siri * + h4 { padding-top: 8px; }
+        .wt-siri li + li { margin-top: 3px; }
+        /* Scrolling text fades out under the top and bottom edges instead of being cut. */
+        .wt-fade { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 14px), transparent 100%);
+          mask-image: linear-gradient(to bottom, transparent 0, #000 22px, #000 calc(100% - 14px), transparent 100%); }
         .wt-light-btn { background: linear-gradient(180deg, #ffffff, #d9d9de); color: #111; box-shadow: inset 0 1px 0 #fff, 0 2px 8px rgba(0,0,0,.35); }
         /* Native app: the refraction comes from NSGlassEffectView under the page (CSS backdrop-filter sees
            nothing through the transparent window), so the page keeps only a light tint for legibility. */
@@ -729,7 +738,7 @@ function Transcript({ lines, myLang, tips, onAsk, needsJoin, link }: { lines: Ov
   }
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={ref} {...handlers} className="h-full overflow-y-auto px-3 py-3">
+      <div ref={ref} {...handlers} className="wt-fade h-full overflow-y-auto px-3 py-3">
         <div ref={inner} className="space-y-3">
           {merged.map((l) => <Bubble key={l.id} line={l} myLang={myLang} tips={tipsFor.get(l.id) ?? []} onAsk={onAsk} />)}
         </div>
@@ -889,7 +898,7 @@ function WarpBotChat({ ask, onAsk }: { ask: OverlayAsk; onAsk(q: string): void }
   };
   return (
     <>
-      <div ref={ref} {...handlers} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3 [&>*]:mx-auto [&>*]:max-w-[640px] [&>*]:px-1" data-testid="warpbot-log">
+      <div ref={ref} {...handlers} className="wt-fade min-h-0 flex-1 space-y-4 overflow-y-auto px-3 py-3 [&>*]:mx-auto [&>*]:max-w-[640px] [&>*]:px-1" data-testid="warpbot-log">
         {ask.messages.length === 0 ? (
           <div className="grid h-full place-items-center text-center">
             <div>
@@ -909,8 +918,8 @@ function WarpBotChat({ ask, onAsk }: { ask: OverlayAsk; onAsk(q: string): void }
           </div>
         ) : (
           <div key={m.key} data-testid="warpbot-answer" data-status={m.status ?? 'done'}>
-            <div className="min-w-0 text-[14px] font-semibold leading-snug tracking-[-0.005em] text-white">
-              {m.content ? <Markdown text={m.content} className="space-y-1.5" /> : m.status === 'streaming' ? <span className="flex items-center gap-2"><DotSpinner /><span className="wt-shimmer">{t.thinking}</span></span> : null}
+            <div className="wt-siri min-w-0 text-[15px] font-medium leading-[1.3] tracking-[-0.012em] text-white">
+              {m.content ? <Markdown text={m.content} className="space-y-2.5" /> : m.status === 'streaming' ? <span className="flex items-center gap-2"><DotSpinner /><span className="wt-shimmer">{t.thinking}</span></span> : null}
               {m.incomplete && <p className="mt-1 text-[11px] text-ink-subtle">(câu trả lời bị ngắt)</p>}
               {m.error && <p className="mt-1 text-[11.5px] text-danger-text">{m.error}</p>}
             </div>
