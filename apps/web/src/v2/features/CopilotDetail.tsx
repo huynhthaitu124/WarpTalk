@@ -314,6 +314,38 @@ function useElapsed(start: Date | null) {
 
 /* ------------------------------------------------------------------ transcript */
 
+type Row = { l: CaptionLine; same: boolean; translation?: string; at: number };
+/** A new speaker turn after this much silence from the same speaker. */
+const TURN_GAP_MS = 60_000;
+/** Within a turn, a new paragraph after a pause this long, or once a paragraph is this long and a sentence ends. */
+const PARA_GAP_MS = 12_000;
+const PARA_SOFT_CHARS = 320;
+const PARA_HARD_CHARS = 700;
+const SENTENCE_END = /[.!?。！？…]["')\]」』]*$/;
+/**
+ * The STT commits on short pauses, so a turn arrives as many fragments. Show them as speaker turns made
+ * of readable paragraphs instead of one line per fragment.
+ */
+function groupTurns(rows: Row[]) {
+  const turns: { key: string; speaker: string; lang?: string; at: number; paragraphs: Row[][] }[] = [];
+  let lastAt = 0;
+  for (const r of rows) {
+    const turn = turns[turns.length - 1];
+    if (!turn || turn.speaker !== r.l.speaker || r.at - lastAt > TURN_GAP_MS) {
+      turns.push({ key: r.l.id, speaker: r.l.speaker, lang: r.l.lang, at: r.at, paragraphs: [[r]] });
+    } else {
+      const para = turn.paragraphs[turn.paragraphs.length - 1]!;
+      const chars = para.reduce((n, x) => n + x.l.text.length, 0);
+      const last = para[para.length - 1]!;
+      const ended = SENTENCE_END.test(last.l.text.trim());
+      if (r.at - lastAt > PARA_GAP_MS || chars > PARA_HARD_CHARS || (ended && chars > PARA_SOFT_CHARS)) turn.paragraphs.push([r]);
+      else para.push(r);
+    }
+    lastAt = r.at;
+  }
+  return turns;
+}
+
 function TranscriptPane({ lines, translationLang, title, running, ended }: { lines: CaptionLine[]; translationLang?: string; title: string; running: boolean; ended?: boolean }) {
   const target = base(translationLang);
   const [query, setQuery] = useState('');
@@ -345,8 +377,7 @@ function TranscriptPane({ lines, translationLang, title, running, ended }: { lin
   const rows = useMemo(() => lines.map((l) => {
     const same = !!target && base(l.lang) === target;
     const exact = target ? l.translations[target] ?? Object.entries(l.translations).find(([k]) => base(k) === target)?.[1] : undefined;
-    const other = !exact && !same ? Object.entries(l.translations)[0] : undefined;
-    return { l, same, translation: exact, other, at: seen[l.id] ?? now };
+    return { l, same, translation: exact, at: seen[l.id] ?? now } as Row;
   }), [lines, target, seen, now]);
 
   const q = query.trim().toLowerCase();
@@ -411,38 +442,44 @@ function TranscriptPane({ lines, translationLang, title, running, ended }: { lin
             </div>
           ) : (
             <ol className="mx-auto flex max-w-[820px] flex-col px-6 py-6">
-              {visible.map((r, i) => {
-                const prev = visible[i - 1];
-                const run = !prev || prev.l.speaker !== r.l.speaker || r.at - prev.at > 60_000;
-                const waiting = !r.translation && !r.same && !r.other && r.l.final && now - r.at < TRANSLATION_WAIT_MS;
-                const name = r.l.speaker || 'Speaker';
+              {groupTurns(visible).map((turn, ti) => {
+                const name = turn.speaker || 'Speaker';
                 return (
-                  <li key={r.l.id} data-testid="caption-line" className={cn('grid grid-cols-[36px_minmax(0,1fr)] gap-x-3', run ? 'mt-5 first:mt-0' : 'mt-1.5')}>
-                    <div>{run && <ParticipantAvatar name={name} lang={r.l.lang} size="sm" />}</div>
-                    <div className={cn('min-w-0', !r.l.final && 'opacity-60')}>
-                      {run && (
-                        <div className="mb-0.5 flex items-baseline gap-2">
-                          <span className="text-[13px] font-semibold">{name}</span>
-                          <time className="font-mono text-[11px] text-ink-tertiary">{new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
-                        </div>
-                      )}
-                      {r.translation && !showOriginal ? null : (
-                        <p data-testid="caption-original" className={cn('break-words text-[15px] leading-relaxed', r.translation ? 'text-ink-muted' : 'text-ink')}>
-                          <Highlight text={r.l.text} q={q} />
-                        </p>
-                      )}
-                      {r.translation && (
-                        <p data-testid="caption-translation" className="break-words text-[15px] font-medium leading-relaxed text-ink">
-                          <Highlight text={r.translation} q={q} />
-                        </p>
-                      )}
-                      {r.other && (
-                        <p className="break-words text-[14px] leading-relaxed text-ink-muted">
-                          <span className="mr-1.5 rounded bg-surface-2 px-1 py-px font-mono text-[10px] uppercase text-ink-subtle">{base(r.other[0])}</span>
-                          {r.other[1]}
-                        </p>
-                      )}
-                      {waiting && <p className="text-[12px] italic text-ink-tertiary">Translating to {languageLabel(target ?? '')}…</p>}
+                  <li key={turn.key} data-testid="caption-turn" className={cn('grid grid-cols-[36px_minmax(0,1fr)] gap-x-3', ti > 0 && 'mt-6')}>
+                    <div><ParticipantAvatar name={name} lang={turn.lang} size="sm" /></div>
+                    <div className="min-w-0">
+                      <div className="mb-1 flex items-baseline gap-2">
+                        <span className="text-[13px] font-semibold">{name}</span>
+                        <time className="font-mono text-[11px] text-ink-tertiary">{new Date(turn.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+                      </div>
+                      <div className="space-y-3">
+                        {turn.paragraphs.map((para) => {
+                          const hasTr = para.some((r) => r.translation);
+                          const waiting = para.some((r) => !r.translation && !r.same && r.l.final && now - r.at < TRANSLATION_WAIT_MS);
+                          // One paragraph per stretch of speech, original above and the reader's language below.
+                          const trText = (r: Row) => r.translation ?? (r.same ? r.l.text : undefined);
+                          return (
+                            <div key={para[0]!.l.id} data-testid="caption-line">
+                              {(showOriginal || !hasTr) && (
+                                <p data-testid="caption-original" className={cn('break-words text-[15px] leading-relaxed', hasTr ? 'text-ink-muted' : 'text-ink')}>
+                                  {para.map((r, i) => (
+                                    <span key={r.l.id} className={cn(!r.l.final && 'opacity-60')}>{i > 0 && ' '}<Highlight text={r.l.text} q={q} /></span>
+                                  ))}
+                                </p>
+                              )}
+                              {hasTr && (
+                                <p data-testid="caption-translation" className={cn('break-words text-[15px] font-medium leading-relaxed text-ink', showOriginal && 'mt-1')}>
+                                  {para.map((r, i) => {
+                                    const t = trText(r) ?? (showOriginal ? undefined : r.l.text);
+                                    return t ? <span key={r.l.id} className={cn(!r.l.final && 'opacity-60')}>{i > 0 && ' '}<Highlight text={t} q={q} /></span> : null;
+                                  })}
+                                </p>
+                              )}
+                              {waiting && <p className="text-[12px] italic text-ink-tertiary">Translating to {languageLabel(target ?? '')}…</p>}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   </li>
                 );

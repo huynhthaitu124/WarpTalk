@@ -376,6 +376,13 @@ async fn build_stt(
         if let Some(model) = &app.openai_stt_model {
             cfg.model = model.clone();
         }
+        if let Some(model) = &app.openai_stt_final_model {
+            let off = matches!(
+                model.trim().to_ascii_lowercase().as_str(),
+                "" | "off" | "none"
+            );
+            cfg.final_model = (!off).then(|| model.trim().to_string());
+        }
         let stt = Arc::new(OpenAiRealtimeStt::new(cfg));
         let warm = stt.warm_up().await;
         info!(warm_sockets = warm, "OpenAI realtime STT ready");

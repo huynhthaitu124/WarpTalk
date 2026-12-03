@@ -33,6 +33,7 @@
 mod config;
 pub mod context;
 pub mod far_side_dedupe;
+pub mod final_pass;
 pub mod guard;
 pub mod lang;
 mod pool;

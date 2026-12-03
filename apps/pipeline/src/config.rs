@@ -50,6 +50,8 @@ pub struct AppConfig {
     pub openai_api_key: Option<String>,
     /// `OPENAI_STT_MODEL` (optional override of the STT model).
     pub openai_stt_model: Option<String>,
+    /// File model that re-transcribes each turn (`OPENAI_STT_FINAL_MODEL`; "off" disables it).
+    pub openai_stt_final_model: Option<String>,
     /// `CARTESIA_API_KEY`: TTS for the dub. Without it the chain stops at translated captions.
     pub cartesia_api_key: Option<String>,
     /// `PIPELINE_FAKE_PROVIDERS=1`: fake MT/TTS with the spec 08 latency profile when no real
@@ -136,6 +138,7 @@ impl AppConfig {
             transport,
             openai_api_key: optional("OPENAI_API_KEY"),
             openai_stt_model: optional("OPENAI_STT_MODEL"),
+            openai_stt_final_model: optional("OPENAI_STT_FINAL_MODEL"),
             cartesia_api_key: optional("CARTESIA_API_KEY"),
             fake_providers: truthy(optional("PIPELINE_FAKE_PROVIDERS").as_deref()),
             livekit,

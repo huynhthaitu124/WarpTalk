@@ -605,8 +605,30 @@ function joinText(a: string, b: string) {
   if (!b) return a;
   return NO_SPACE.test(a.slice(-1)) && NO_SPACE.test(b[0]) ? a + b : `${a} ${b}`;
 }
-function mergeLines(lines: OverlayLine[]): OverlayLine[] {
-  const out: OverlayLine[] = [];
+/** Language family ("vi-VN" -> "vi"); a line spoken in the reader's language needs no translation. */
+const baseLang = (l?: string) => (l ?? '').toLowerCase().split(/[-_]/)[0] ?? '';
+/** A bubble: merged segments plus whether part of its translation is still on the way. */
+type ViewLine = OverlayLine & { pending?: boolean };
+/** How long a segment may wait for its translation before we stop showing the "translating" dots. */
+const TRANSLATION_WAIT_MS = 15_000;
+
+/**
+ * The translation part of one segment, always in the reader's language: its translation, else its own text
+ * when it was spoken in that language. Never the source text of another language (the bug where English
+ * leaked into the Vietnamese line while a segment's translation was still missing).
+ */
+function translationPart(l: OverlayLine, myLang: string): string | undefined {
+  if (l.translation) return l.translation;
+  if (l.lang && baseLang(l.lang) === baseLang(myLang)) return l.text;
+  return undefined;
+}
+function awaitingTranslation(l: OverlayLine, myLang: string, now: number) {
+  return !l.translation && !!l.lang && baseLang(l.lang) !== baseLang(myLang) && myLang !== 'original'
+    && (!l.final || now - l.at < TRANSLATION_WAIT_MS);
+}
+
+function mergeLines(lines: OverlayLine[], myLang: string, now = Date.now()): ViewLine[] {
+  const out: ViewLine[] = [];
   let lastAt = 0;
   for (const l of lines) {
     const prev = out[out.length - 1];
@@ -614,29 +636,84 @@ function mergeLines(lines: OverlayLine[]): OverlayLine[] {
     const join = prev && prev.self === l.self && prev.speaker === l.speaker
       && (gap < MERGE_GAP_MS || (gap < MERGE_OPEN_MS && !SENTENCE_END.test(prev.text.trim())))
       && prev.text.length + l.text.length <= MERGE_MAX_CHARS;
+    const part = translationPart(l, myLang);
+    const pending = awaitingTranslation(l, myLang, now);
     if (join) {
-      const tr = prev.translation || l.translation ? joinText(prev.translation ?? prev.text, l.translation ?? l.text) : undefined;
+      const tr = joinText(prev.translation ?? '', part ?? '');
       out[out.length - 1] = {
-        ...prev, text: joinText(prev.text, l.text), ...(tr ? { translation: tr } : {}),
-        lang: prev.lang ?? l.lang, final: prev.final && l.final,
+        ...prev, text: joinText(prev.text, l.text), translation: tr || undefined,
+        lang: prev.lang ?? l.lang, final: prev.final && l.final, pending: prev.pending || pending,
       };
     } else {
-      out.push(l);
+      out.push({ ...l, translation: part, pending });
     }
     lastAt = l.at;
   }
   return out;
 }
 
+/**
+ * Reveals streamed text smoothly instead of jumping a word at a time: new characters type in at a speed
+ * that grows with the backlog (a big chunk catches up within ~300 ms), and the freshest few characters
+ * fade in. A rewrite (the STT revised earlier words) restarts from the common prefix.
+ */
+function SmoothText({ text, className }: { text: string; className?: string }) {
+  const [shown, setShown] = useState(text.length);
+  const shownRef = useRef(text.length);
+  const prevText = useRef(text);
+  useEffect(() => {
+    const prev = prevText.current;
+    prevText.current = text;
+    let common = 0;
+    const max = Math.min(prev.length, text.length);
+    while (common < max && prev[common] === text[common]) common += 1;
+    let n = Math.min(shownRef.current, common);
+    const instant = n >= text.length || !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    let raf = 0;
+    const step = () => {
+      const left = text.length - n;
+      n = instant ? text.length : Math.min(text.length, n + Math.max(1, Math.ceil(left / 18)));
+      shownRef.current = n;
+      setShown(n);
+      if (n < text.length) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [text]);
+  const n = Math.min(shown, text.length);
+  if (n >= text.length) return <p className={className}>{text}</p>;
+  const tail = Math.max(0, n - 10);
+  return (
+    <p className={className}>
+      {text.slice(0, tail)}
+      <span className="opacity-60 transition-opacity duration-300">{text.slice(tail, n)}</span>
+    </p>
+  );
+}
+
 function Transcript({ lines, myLang, tips, onAsk, needsJoin, link }: { lines: OverlayLine[]; myLang: string; tips: Tip[]; onAsk?: (q: string) => void; needsJoin?: boolean; link?: string }) {
   const { ref, stuck, setStuck, stick, handlers } = useStickToBottom();
-  const items = [
-    ...mergeLines(lines).map((l) => ({ at: l.at, key: `l:${l.id}`, node: <Bubble line={l} myLang={myLang} /> })),
-    ...tips.map((t) => ({ at: t.at, key: `t:${t.kind}:${t.id}`, node: <TipCard tip={t} myLang={myLang} onAsk={onAsk} /> })),
-  ].sort((a, b) => a.at - b.at);
-  useLayoutEffect(() => { stick(); }, [items.length, lines, stuck, stick]);
-  if (!items.length && needsJoin) return <JoinFirst link={link} />;
-  if (!items.length) {
+  const inner = useRef<HTMLDivElement>(null);
+  const merged = mergeLines(lines, myLang);
+  const hasLines = merged.length > 0;
+  // Suggestions carry no segment id: each belongs to the bubble that was being spoken when it arrived.
+  const tipsFor = new Map<string, Tip[]>();
+  for (const t of [...tips].sort((a, b) => a.at - b.at)) {
+    let owner = merged[0];
+    for (const l of merged) { if (l.at <= t.at) owner = l; else break; }
+    if (owner) tipsFor.set(owner.id, [...(tipsFor.get(owner.id) ?? []), t]);
+  }
+  useLayoutEffect(() => { stick(); }, [merged.length, lines, tips.length, stuck, stick]);
+  // Text reveals and expanding suggestions grow the list without a new line: keep following the bottom.
+  useEffect(() => {
+    const el = inner.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => stick());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [stick, hasLines]);
+  if (!merged.length && needsJoin) return <JoinFirst link={link} />;
+  if (!merged.length) {
     return (
       <div className="grid flex-1 place-items-center px-8 text-center text-ink-muted">
         <div>
@@ -648,8 +725,10 @@ function Transcript({ lines, myLang, tips, onAsk, needsJoin, link }: { lines: Ov
   }
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={ref} {...handlers} className="h-full space-y-3 overflow-y-auto px-3 py-3">
-        {items.map((i) => <div key={i.key}>{i.node}</div>)}
+      <div ref={ref} {...handlers} className="h-full overflow-y-auto px-3 py-3">
+        <div ref={inner} className="space-y-3">
+          {merged.map((l) => <Bubble key={l.id} line={l} myLang={myLang} tips={tipsFor.get(l.id) ?? []} onAsk={onAsk} />)}
+        </div>
       </div>
       {!stuck && (
         <button type="button" onClick={() => setStuck(true)}
@@ -661,45 +740,72 @@ function Transcript({ lines, myLang, tips, onAsk, needsJoin, link }: { lines: Ov
   );
 }
 
-function Bubble({ line: l, myLang }: { line: OverlayLine; myLang: string }) {
+function Bubble({ line: l, myLang, tips, onAsk }: { line: ViewLine; myLang: string; tips: Tip[]; onAsk?: (q: string) => void }) {
   const src = l.lang ?? '';
   const showTr = !!l.translation && l.translation !== l.text;
+  const [open, setOpen] = useState(false);
+  const hasSuggestion = tips.some((t) => t.kind === 'suggestion');
   return (
-    <div className={cn('flex gap-2', l.self && 'flex-row-reverse')}>
-      <div className="relative mt-4 size-7 shrink-0">
-        <div className={cn('grid size-7 place-items-center rounded-full text-[10px] font-semibold', l.self ? 'bg-[#ffffff]/20 text-[#ffffff] ring-1 ring-[#ffffff]/30' : 'bg-white/[0.08] text-ink-muted ring-1 ring-white/10')}>
-          {initials(l.self ? 'You' : l.speaker)}
-        </div>
-        {src && (
-          <span className="absolute -bottom-0.5 -right-0.5 grid h-4 place-items-center rounded-full bg-[#1c1c1e] px-1 text-[9px] font-semibold uppercase leading-none text-ink-muted ring-1 ring-border">
-            {src.slice(0, 2)}
-          </span>
-        )}
-      </div>
-      <div className={cn('flex max-w-[85%] flex-col', l.self ? 'items-end' : 'items-start')}>
-        <div className="mb-1 flex items-center gap-1.5 px-1 text-[10px]">
-          <span className="text-[11px] font-semibold text-ink-muted">{l.self ? 'You' : l.speaker}</span>
-          <span className="font-mono tabular-nums text-ink-subtle">{fmtTime(l.at)}</span>
-        </div>
-        <div className={cn('rounded-2xl px-3 py-2 shadow-sm', l.self ? 'rounded-tr-sm bg-white/[0.14] text-white ring-1 ring-inset ring-white/15' : 'rounded-tl-sm bg-white/[0.07] ring-1 ring-inset ring-white/10', !l.final && 'opacity-75')}>
-          <p className={cn('text-[13px] leading-relaxed', l.self ? 'text-white/80' : showTr ? 'text-ink-muted' : 'text-ink')}>{l.text}</p>
-          {showTr && <p className={cn('mt-1.5 text-[13px] font-medium leading-relaxed', l.self ? 'text-white' : 'text-ink')}>{l.translation}</p>}
+    <div>
+      <div className={cn('flex gap-2', l.self && 'flex-row-reverse')}>
+        <div className="relative mt-4 size-7 shrink-0">
+          <div className={cn('grid size-7 place-items-center rounded-full text-[10px] font-semibold', l.self ? 'bg-[#ffffff]/20 text-[#ffffff] ring-1 ring-[#ffffff]/30' : 'bg-white/[0.08] text-ink-muted ring-1 ring-white/10')}>
+            {initials(l.self ? 'You' : l.speaker)}
+          </div>
           {src && (
-            <div className={cn('mt-2 text-[10px] font-medium', l.self ? 'text-white/70' : 'text-ink-subtle')}>
-              {showTr ? `${languageLabel(src)} → ${languageLabel(myLang)}` : languageLabel(src)}
-            </div>
+            <span className="absolute -bottom-0.5 -right-0.5 grid h-4 place-items-center rounded-full bg-[#1c1c1e] px-1 text-[9px] font-semibold uppercase leading-none text-ink-muted ring-1 ring-border">
+              {src.slice(0, 2)}
+            </span>
           )}
         </div>
+        <div className={cn('flex max-w-[85%] flex-col', l.self ? 'items-end' : 'items-start')}>
+          <div className="mb-1 flex items-center gap-1.5 px-1 text-[10px]">
+            <span className="text-[11px] font-semibold text-ink-muted">{l.self ? 'You' : l.speaker}</span>
+            <span className="font-mono tabular-nums text-ink-subtle">{fmtTime(l.at)}</span>
+          </div>
+          <div className={cn('flex items-end gap-1.5', l.self && 'flex-row-reverse')}>
+            <div className={cn('rounded-2xl px-3 py-2 shadow-sm transition-opacity duration-300', l.self ? 'rounded-tr-sm bg-white/[0.14] text-white ring-1 ring-inset ring-white/15' : 'rounded-tl-sm bg-white/[0.07] ring-1 ring-inset ring-white/10', !l.final && 'opacity-80')}>
+              <SmoothText text={l.text} className={cn('text-[13px] leading-relaxed', l.self ? 'text-white/80' : showTr || l.pending ? 'text-ink-muted' : 'text-ink')} />
+              {showTr && <SmoothText text={l.translation ?? ''} className={cn('mt-1.5 text-[13px] font-medium leading-relaxed', l.self ? 'text-white' : 'text-ink')} />}
+              {l.pending && <p className="mt-1 flex gap-0.5 text-ink-subtle" aria-label="Translating"><Dot d={0} /><Dot d={150} /><Dot d={300} /></p>}
+              {src && (
+                <div className={cn('mt-2 text-[10px] font-medium', l.self ? 'text-white/70' : 'text-ink-subtle')}>
+                  {showTr ? `${languageLabel(src)} → ${languageLabel(myLang)}` : languageLabel(src)}
+                </div>
+              )}
+            </div>
+            {tips.length > 0 && (
+              <button type="button" onClick={() => setOpen((v) => !v)} data-testid="tip-toggle"
+                aria-expanded={open} aria-label={`${tips.length} ${hasSuggestion ? 'suggestion' : 'follow-up'}${tips.length > 1 ? 's' : ''}`}
+                className={cn('relative mb-0.5 grid size-7 shrink-0 place-items-center rounded-full ring-1 transition-colors',
+                  open ? 'bg-[#ffffff]/20 text-white ring-white/40' : 'bg-white/[0.08] text-[#f5f5f7] ring-white/20 hover:bg-white/15')}>
+                {hasSuggestion ? <Lightbulb size={14} weight="fill" /> : <CheckSquare size={14} />}
+                {tips.length > 1 && (
+                  <span className="absolute -right-1 -top-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-white px-0.5 text-[9px] font-bold leading-none text-black">{tips.length}</span>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
       </div>
+      {open && tips.length > 0 && (
+        <div className="mt-1.5 space-y-1.5">
+          {tips.map((t) => <TipCard key={`${t.kind}:${t.id}`} tip={t} myLang={myLang} onAsk={onAsk} />)}
+        </div>
+      )}
     </div>
   );
+}
+
+function Dot({ d }: { d: number }) {
+  return <span className="size-1 animate-pulse rounded-full bg-current" style={{ animationDelay: `${d}ms` }} />;
 }
 
 function withReplyLanguage(prompt: string, myLang: string) {
   return `${prompt}\n\nReply in ${replyLanguageFor(myLang)}.`;
 }
 
-/** A suggestion / follow-up shown inline, right under the transcript line that prompted it. */
+/** A suggestion / follow-up, opened from the lightbulb beside the transcript line that prompted it. */
 function TipCard({ tip, myLang, onAsk }: { tip: Tip; myLang: string; onAsk?: (q: string) => void }) {
   const isSuggestion = tip.kind === 'suggestion';
   // A suggestion offers only what the agent wrote for it (0-3 buttons, chosen per situation); a follow-up

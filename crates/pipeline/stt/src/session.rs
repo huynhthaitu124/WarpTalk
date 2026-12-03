@@ -9,6 +9,7 @@
 //! The reader is told about each commit (over an unbounded channel, *before* the commit is
 //! written) so `committed` events can be matched to commits in order.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use tracing::{debug, warn};
 use warptalk_audio::{SAMPLE_RATE_16K, f32_to_i16, resample};
 
 use crate::context::{RollingContext, compose_prompt, languages_line};
+use crate::final_pass::{FinalPass, accept};
 use crate::upsample::Upsampler16To24;
 use warptalk_pipeline_runtime::{
     CommitRequest, SessionParams, SpeechToText, SttError, SttEvent, SttMode, SttSegment, SttSession,
@@ -43,13 +45,22 @@ const APPEND_CHUNK_SAMPLES: usize = 16_000;
 pub struct OpenAiRealtimeStt {
     cfg: Arc<OpenAiSttConfig>,
     pool: Arc<WarmPool>,
+    final_pass: Option<Arc<FinalPass>>,
 }
 
 impl OpenAiRealtimeStt {
     pub fn new(cfg: OpenAiSttConfig) -> Self {
         let cfg = Arc::new(cfg);
         let pool = WarmPool::new(cfg.clone());
-        Self { cfg, pool }
+        let final_pass = FinalPass::from_config(&cfg).map(Arc::new);
+        if let Some(f) = &final_pass {
+            tracing::info!(model = f.model(), "stt final re-transcription on");
+        }
+        Self {
+            cfg,
+            pool,
+            final_pass,
+        }
     }
 
     /// Fills the pool; call once at startup so the first speaker finds warm sockets.
@@ -154,6 +165,7 @@ impl OpenAiRealtimeStt {
             self.cfg.event_timeout(),
             dead.clone(),
             context.clone(),
+            self.final_pass.is_some(),
         ));
         Ok(Box::new(OpenAiSession {
             writer,
@@ -167,6 +179,7 @@ impl OpenAiRealtimeStt {
             context,
             sent_context: 0,
             upsampler: Upsampler16To24::new(),
+            final_pass: self.final_pass.clone(),
         }))
     }
 }
@@ -181,7 +194,8 @@ pub struct SessionHints {
 }
 
 enum ReaderCmd {
-    Commit(Option<String>, Option<u32>),
+    /// Language hint, speech ms, and the turn's final re-transcription (when on).
+    Commit(Option<String>, Option<u32>, Option<FinalJob>),
     /// Stop once every outstanding commit has finished.
     Shutdown,
 }
@@ -203,7 +217,10 @@ struct OpenAiSession {
     sent_context: u64,
     /// Continuous 16 -> 24 kHz resampling across frames.
     upsampler: Upsampler16To24,
+    final_pass: Option<Arc<FinalPass>>,
 }
+
+type FinalJob = JoinHandle<Option<String>>;
 
 #[async_trait]
 impl SpeechToText for OpenAiRealtimeStt {
@@ -297,8 +314,21 @@ impl SttSession for OpenAiSession {
             self.append(&audio).await?;
         }
         let hint = req.utterance.lang.clone().or_else(|| self.lang.clone());
+        let job = self.final_pass.clone().map(|fp| {
+            let audio = req.utterance.audio.clone();
+            let language = hint.as_deref().map(base_language);
+            let prompt = {
+                let mut c = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+                let tail = c.snapshot(Instant::now());
+                compose_prompt(self.base_prompt.as_deref(), &tail)
+            };
+            tokio::spawn(async move {
+                fp.transcribe(&audio, language.as_deref(), prompt.as_deref())
+                    .await
+            })
+        });
         self.cmd
-            .send(ReaderCmd::Commit(hint, Some(req.utterance.speech_ms)))
+            .send(ReaderCmd::Commit(hint, Some(req.utterance.speech_ms), job))
             .map_err(|_| SttError::Closed)?;
         // The next utterance does not continue this audio: start the filter clean.
         self.upsampler.reset();
@@ -326,6 +356,24 @@ impl SttSession for OpenAiSession {
     }
 }
 
+/// A committed turn whose live segments wait for its final re-transcription.
+struct HeldTurn {
+    job: Option<FinalJob>,
+    segments: Vec<SttSegment>,
+}
+
+/// What the reader hands the ordered emitter.
+enum Emit {
+    /// Sent as is, in order.
+    Event(SttEvent),
+    /// A finished turn: its final text (if accepted) or its live segments, then `UtteranceDone`.
+    Turn(HeldTurn, bool),
+}
+
+/// How long the emitter waits on a final re-transcription beyond the client's own timeout.
+const FINAL_WAIT: Duration = Duration::from_secs(10);
+
+#[allow(clippy::too_many_arguments)]
 async fn read_loop(
     mut rd: SplitStream<WsStream>,
     mut cmd_rx: mpsc::UnboundedReceiver<ReaderCmd>,
@@ -334,9 +382,49 @@ async fn read_loop(
     event_timeout: Duration,
     dead: Arc<AtomicBool>,
     context: Arc<Mutex<RollingContext>>,
+    final_pass: bool,
+) {
+    let (emit_tx, emit_rx) = mpsc::unbounded_channel();
+    let emitter = tokio::spawn(emit_loop(
+        emit_rx,
+        sink.clone(),
+        dead.clone(),
+        context.clone(),
+    ));
+    read_events(
+        &mut rd,
+        &mut cmd_rx,
+        &sink,
+        &mut turns,
+        event_timeout,
+        &dead,
+        &context,
+        final_pass,
+        &emit_tx,
+    )
+    .await;
+    drop(emit_tx);
+    let _ = emitter.await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn read_events(
+    rd: &mut SplitStream<WsStream>,
+    cmd_rx: &mut mpsc::UnboundedReceiver<ReaderCmd>,
+    sink: &mpsc::Sender<SttEvent>,
+    turns: &mut TurnMachine,
+    event_timeout: Duration,
+    dead: &Arc<AtomicBool>,
+    context: &Arc<Mutex<RollingContext>>,
+    final_pass: bool,
+    emit: &mpsc::UnboundedSender<Emit>,
 ) {
     let mut shutting_down = false;
     let mut cmd_open = true;
+    // Turns in commit order; segments go to the oldest one not done. Segments arriving before
+    // any commit (early sentences of the turn being spoken) wait in `open`.
+    let mut held: VecDeque<HeldTurn> = VecDeque::new();
+    let mut open: Vec<SttSegment> = Vec::new();
     loop {
         let waiting = turns.outstanding() > 0;
         if shutting_down && !waiting {
@@ -345,13 +433,20 @@ async fn read_loop(
         let outs = tokio::select! {
             cmd = cmd_rx.recv(), if cmd_open => {
                 match cmd {
-                    Some(ReaderCmd::Commit(hint, speech_ms)) => turns.expect_commit_with(hint, speech_ms),
+                    Some(ReaderCmd::Commit(hint, speech_ms, job)) => {
+                        turns.expect_commit_with(hint, speech_ms);
+                        if final_pass {
+                            held.push_back(HeldTurn { job, segments: std::mem::take(&mut open) });
+                        } else if let Some(j) = job {
+                            j.abort();
+                        }
+                    }
                     Some(ReaderCmd::Shutdown) => shutting_down = true,
                     None => { cmd_open = false; shutting_down = true; }
                 }
                 Vec::new()
             }
-            msg = next_message(&mut rd, waiting.then_some(event_timeout)) => match msg {
+            msg = next_message(rd, waiting.then_some(event_timeout)) => match msg {
                 Next::Event(ev) => turns.on_event(ev),
                 Next::Ignored => Vec::new(),
                 Next::Closed => { dead.store(true, Ordering::Relaxed); turns.fail_all() }
@@ -371,30 +466,112 @@ async fn read_loop(
                 .set_languages(langs);
         }
         for out in outs {
-            let ev = match out {
+            match out {
                 Out::Segment {
                     text,
                     lang,
                     confidence,
                     is_early,
                 } => {
-                    context
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(&text, Instant::now());
-                    SttEvent::Segment(SttSegment::new(text, lang, confidence, is_early))
+                    let seg = SttSegment::new(text, lang, confidence, is_early);
+                    if !final_pass {
+                        let _ = emit.send(Emit::Event(SttEvent::Segment(seg)));
+                    } else if let Some(t) = held.front_mut() {
+                        t.segments.push(seg);
+                    } else {
+                        open.push(seg);
+                    }
                 }
-                Out::Partial { text } => SttEvent::Partial { text },
-                Out::Done { ok } => SttEvent::UtteranceDone { ok },
-            };
+                Out::Partial { text } => {
+                    // Live text is display only and never waits behind a final pass.
+                    if sink.send(SttEvent::Partial { text }).await.is_err() {
+                        debug!("stt sink closed; stopping reader");
+                        dead.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+                Out::Done { ok } => {
+                    let ev = match held.pop_front() {
+                        Some(t) if final_pass => Emit::Turn(t, ok),
+                        _ => Emit::Event(SttEvent::UtteranceDone { ok }),
+                    };
+                    let _ = emit.send(ev);
+                }
+            }
+        }
+        if lost || dead.load(Ordering::Relaxed) {
+            return;
+        }
+    }
+}
+
+/// Sends the reader's output in order, swapping each held turn's live segments for its final
+/// re-transcription when that is accepted.
+async fn emit_loop(
+    mut rx: mpsc::UnboundedReceiver<Emit>,
+    sink: mpsc::Sender<SttEvent>,
+    dead: Arc<AtomicBool>,
+    context: Arc<Mutex<RollingContext>>,
+) {
+    while let Some(item) = rx.recv().await {
+        let events = match item {
+            Emit::Event(ev) => vec![ev],
+            Emit::Turn(turn, ok) => {
+                let mut evs: Vec<SttEvent> = resolve_turn(turn)
+                    .await
+                    .into_iter()
+                    .map(SttEvent::Segment)
+                    .collect();
+                evs.push(SttEvent::UtteranceDone { ok });
+                evs
+            }
+        };
+        for ev in events {
+            if let SttEvent::Segment(seg) = &ev {
+                context
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(&seg.text, Instant::now());
+            }
             if sink.send(ev).await.is_err() {
-                debug!("stt sink closed; stopping reader");
+                debug!("stt sink closed; stopping emitter");
                 dead.store(true, Ordering::Relaxed);
                 return;
             }
         }
-        if lost {
-            return;
+    }
+}
+
+/// The segments a held turn ends with: its final text as one segment when the live model heard
+/// something and the final looks sane, else the live segments unchanged.
+async fn resolve_turn(turn: HeldTurn) -> Vec<SttSegment> {
+    let HeldTurn { job, segments } = turn;
+    let Some(job) = job else {
+        return segments;
+    };
+    if segments.is_empty() {
+        // The live model heard nothing usable (or the guard dropped it): keep it dropped.
+        job.abort();
+        return segments;
+    }
+    let final_text = match tokio::time::timeout(FINAL_WAIT, job).await {
+        Ok(Ok(t)) => t,
+        _ => None,
+    };
+    let live: Vec<String> = segments.iter().map(|s| s.text.clone()).collect();
+    match final_text {
+        Some(text) if accept(&text, &live) => {
+            let lang = segments
+                .iter()
+                .max_by_key(|s| s.text.chars().count())
+                .map(|s| s.lang.clone())
+                .unwrap_or_default();
+            debug!(live = %live.join(" "), r#final = %text, "stt final re-transcription used");
+            vec![SttSegment::new(text, lang, None, false)]
+        }
+        other => {
+            debug!(live = %live.join(" "), r#final = ?other, "stt final re-transcription not used");
+            segments
         }
     }
 }

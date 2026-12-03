@@ -34,6 +34,11 @@ pub struct OpenAiSttConfig {
     pub min_socket_remaining_s: u64,
     /// `None`: request token logprobs unless the model is known to reject the selector.
     pub request_logprobs: Option<bool>,
+    /// File transcription model that re-transcribes each committed turn (its text replaces the
+    /// live segments). `None` or empty: off, the live text is final.
+    pub final_model: Option<String>,
+    pub final_url: String,
+    pub final_timeout_ms: u64,
 }
 
 impl Default for OpenAiSttConfig {
@@ -51,6 +56,9 @@ impl Default for OpenAiSttConfig {
             max_socket_age_s: 50 * 60,
             min_socket_remaining_s: 20 * 60,
             request_logprobs: None,
+            final_model: Some("gpt-4o-transcribe".into()),
+            final_url: "https://api.openai.com/v1/audio/transcriptions".into(),
+            final_timeout_ms: 8_000,
         }
     }
 }
