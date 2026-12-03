@@ -226,6 +226,10 @@ async fn publish_stt_caption(ctx: &DownstreamContext, seg: &SttSegment) -> Optio
         "is_flash": seg.is_early,
         "translations": {},
         "ts_ms": result.timestamp_ms,
+        // Epoch ms of the turn's speech start / last speech frame: clients group turns into
+        // bubbles by the real pause between them (VAD), not by when captions arrive.
+        "speechStartMs": ctx.session_start_epoch_ms + result.start_ms,
+        "speechEndMs": ctx.session_start_epoch_ms + result.end_ms,
         "emittedAtMs": epoch_ms(),
     });
     // Caption and durable write are independent: neither waits for the other.

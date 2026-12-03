@@ -440,7 +440,7 @@ export function ExternalPage() {
       if (!at.has(l.id)) at.set(l.id, now);
       const self = !!userId && l.speakerUserId === userId;
       const tr = pickTranslation(l, listen);
-      return { id: l.id, speaker: self ? 'You' : l.speaker, self, text: l.text, ...(tr ? { translation: tr } : {}), ...(l.lang ? { lang: l.lang } : {}), final: l.final, at: at.get(l.id) ?? now };
+      return { id: l.id, speaker: self ? 'You' : l.speaker, self, text: l.text, ...(tr ? { translation: tr } : {}), ...(l.lang ? { lang: l.lang } : {}), final: l.final, at: at.get(l.id) ?? now, ...(l.speechStartMs !== undefined ? { startMs: l.speechStartMs } : {}), ...(l.speechEndMs !== undefined ? { endMs: l.speechEndMs } : {}) };
     });
     const st = live.status.state;
     const status: OverlayState['status'] = roomTerminal ? 'ended'

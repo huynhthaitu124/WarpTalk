@@ -29,6 +29,9 @@ export interface CaptionLine {
   tparts?: Record<string, Record<number, string>>;
   /** Milliseconds between the pipeline's `emittedAtMs` and the moment the web app received the message. */
   latencyMs?: number;
+  /** Epoch ms of the turn's speech start / end (pipeline VAD), when sent. */
+  speechStartMs?: number;
+  speechEndMs?: number;
   /** Live text of audio not committed yet (`partial: true`): replaced as it grows, dropped when the speaker's next real caption arrives. */
   partial?: boolean;
 }
@@ -80,6 +83,8 @@ export function parseCaption(payload: Uint8Array, fallbackSpeaker: string, seq: 
     translations,
     final: j.partial === true ? false : explicitFinal === undefined ? j.is_early !== true : Boolean(explicitFinal),
     latencyMs: lat !== undefined && lat <= MAX_LATENCY_MS ? lat : undefined,
+    ...(typeof j.speechStartMs === 'number' ? { speechStartMs: j.speechStartMs } : {}),
+    ...(typeof j.speechEndMs === 'number' ? { speechEndMs: j.speechEndMs } : {}),
     ...(j.partial === true ? { partial: true } : {}),
   };
 }
@@ -152,6 +157,8 @@ export function mergeCaption(cur: CaptionLine[], line: CaptionLine, max = 200): 
     translations,
     final: old.final || line.final,
     latencyMs: line.latencyMs ?? old.latencyMs,
+    speechStartMs: old.speechStartMs ?? line.speechStartMs,
+    speechEndMs: old.speechEndMs ?? line.speechEndMs,
   };
   return cur.map((c, k) => (k === i ? merged : c));
 }

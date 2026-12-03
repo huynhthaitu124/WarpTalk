@@ -591,13 +591,16 @@ function useStickToBottom() {
 }
 
 /**
- * A long sentence reaches us as several segments (the endpointer cuts on pauses). Show them as one
- * bubble: consecutive lines of the same speaker join while the previous one did not end a sentence
- * (within MERGE_OPEN_MS) or followed right on (within MERGE_GAP_MS), up to MERGE_MAX_CHARS.
+ * A speaker's talk reaches us as several segments (the endpointer cuts at every short pause). A bubble
+ * is one stretch of speech: consecutive lines of the same speaker join while the silence between them
+ * (VAD: previous speech end -> next speech start) is under PAUSE_SPLIT_MS, up to MERGE_MAX_CHARS (then
+ * only at a sentence end). Lines without speech times (live text, older pipelines) fall back to arrival:
+ * joined within MERGE_GAP_MS, or MERGE_OPEN_MS while the previous one did not end a sentence.
  */
+const PAUSE_SPLIT_MS = 1_500;
 const MERGE_GAP_MS = 4_000;
 const MERGE_OPEN_MS = 15_000;
-const MERGE_MAX_CHARS = 420;
+const MERGE_MAX_CHARS = 700;
 const SENTENCE_END = /[.!?。！？…]["')\]」』]*$/;
 const NO_SPACE = /[\u3040-\u30ff\u3400-\u9fff\u0e00-\u0e7f]/;
 function joinText(a: string, b: string) {
@@ -633,9 +636,13 @@ function mergeLines(lines: OverlayLine[], myLang: string, now = Date.now()): Vie
   for (const l of lines) {
     const prev = out[out.length - 1];
     const gap = l.at - lastAt;
-    const join = prev && prev.self === l.self && prev.speaker === l.speaker
-      && (gap < MERGE_GAP_MS || (gap < MERGE_OPEN_MS && !SENTENCE_END.test(prev.text.trim())))
-      && prev.text.length + l.text.length <= MERGE_MAX_CHARS;
+    const ended = prev ? SENTENCE_END.test(prev.text.trim()) : false;
+    const pause = prev?.endMs !== undefined && l.startMs !== undefined ? l.startMs - prev.endMs : undefined;
+    const close = pause !== undefined
+      ? pause < PAUSE_SPLIT_MS
+      : gap < MERGE_GAP_MS || (gap < MERGE_OPEN_MS && !ended);
+    const join = prev && prev.self === l.self && prev.speaker === l.speaker && close
+      && (prev.text.length + l.text.length <= MERGE_MAX_CHARS || !ended);
     const part = translationPart(l, myLang);
     const pending = awaitingTranslation(l, myLang, now);
     if (join) {
@@ -643,6 +650,7 @@ function mergeLines(lines: OverlayLine[], myLang: string, now = Date.now()): Vie
       out[out.length - 1] = {
         ...prev, text: joinText(prev.text, l.text), translation: tr || undefined,
         lang: prev.lang ?? l.lang, final: prev.final && l.final, pending: prev.pending || pending,
+        endMs: l.endMs ?? prev.endMs,
       };
     } else {
       out.push({ ...l, translation: part, pending });

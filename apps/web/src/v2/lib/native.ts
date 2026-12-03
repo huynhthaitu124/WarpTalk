@@ -128,6 +128,8 @@ export interface WarptalkNative {
 /** State the main page relays to the copilot window (`/overlay`), which renders only this. */
 export interface OverlayLine {
   id: string; speaker: string; self: boolean; text: string; translation?: string; lang?: string; final: boolean; at: number;
+  /** Epoch ms of the turn's speech start / end (pipeline VAD), when known. */
+  startMs?: number; endMs?: number;
 }
 export interface OverlayState {
   title: string;
