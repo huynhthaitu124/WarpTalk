@@ -37,3 +37,10 @@ export function isHiddenWorkspaceOnboarding(pathname: string): boolean {
  * the "recording failed / processing" notices instead of showing them for a file that never comes.
  */
 export const RECORDING_ENABLED = false;
+
+/**
+ * CREDITS_UI_ENABLED: wallet credits (the balance bar in the account menu and the low/empty
+ * credit banner). Off matches the backend default (`BILLING_CREDITS_ENABLED` unset): usage is
+ * recorded with its estimated OpenAI cost but never debits credits nor blocks the AI.
+ */
+export const CREDITS_UI_ENABLED = false;

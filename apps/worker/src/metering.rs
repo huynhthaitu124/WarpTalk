@@ -1,4 +1,6 @@
 //! Billing metering consumer: `usage:events` -> rate card -> usage record + wallet debit.
+//! Wallet debits only with `BILLING_CREDITS_ENABLED=true`; by default each event is recorded
+//! with its estimated OpenAI cost (`details.costUsd`) and nothing is debited.
 //! Idempotent per `event_id` (NFR-RL-04), so redelivery after a crash is harmless.
 
 use std::sync::Arc;
@@ -8,7 +10,8 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use warptalk_billing::application::metering::MeteringService;
 use warptalk_billing::application::ports::WorkspaceAccess;
-use warptalk_billing::domain::{USAGE_STREAM, UsageEvent};
+use warptalk_billing::application::service::BillingConfig;
+use warptalk_billing::domain::{USAGE_STREAM, UsageEvent, openai_cost_usd};
 use warptalk_billing::infrastructure::redis_state::RedisStateSink;
 use warptalk_billing::{BillingDeps, BillingModule};
 use warptalk_bus::{ConsumerConfig, HandlerError, StreamHandler, StreamMessage};
@@ -45,15 +48,26 @@ impl StreamHandler for MeteringHandler {
             .map_err(|e| HandlerError::Fatal(format!("bad usage event: {e}")))?;
         match self.metering.process(&event).await {
             Ok(out) => {
-                tracing::debug!(
-                    event_id = %event.event_id, credits = out.credits, duplicate = out.duplicate,
-                    "usage metered"
-                );
+                if !out.duplicate {
+                    tracing::info!(
+                        workspace = %event.workspace_id, room = ?event.room_id,
+                        feature = event.feature.as_str(), model = %event.model,
+                        audio_ms = ?event.audio_ms, tokens_in = ?event.tokens_in,
+                        tokens_out = ?event.tokens_out, cost_usd = ?openai_cost_usd(&event),
+                        credits = out.credits, "usage metered"
+                    );
+                }
                 Ok(())
             }
             Err(e) => Err(HandlerError::Retry(e.to_string())),
         }
     }
+}
+
+/// `BILLING_CREDITS_ENABLED` is `true` or `1` (default off: usage recorded, never debited).
+pub fn credits_enabled() -> bool {
+    std::env::var("BILLING_CREDITS_ENABLED")
+        .is_ok_and(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
 }
 
 pub fn metering_consumer_config() -> ConsumerConfig {
@@ -74,7 +88,10 @@ pub async fn metering_consumer(
         access: Arc::new(NoAccess),
         gateway: None,
         state_sink: Some(Arc::new(RedisStateSink::new(redis))),
-        config: Default::default(),
+        config: BillingConfig {
+            debit_credits: credits_enabled(),
+            ..BillingConfig::default()
+        },
     });
     Ok((
         metering_consumer_config(),

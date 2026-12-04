@@ -13,6 +13,7 @@ import { applySelectedWorkspace } from "@/lib/workspace/apply-selected-workspace
 import { WorkspacePaywall } from "@/components/workspace/workspace-paywall";
 import { isWorkspaceActivationPath } from "@/lib/workspace/workspace-routes";
 import { UsageWarningBanner } from "@/components/billing/usage-warning-banner";
+import { CREDITS_UI_ENABLED } from "@/lib/feature-flags";
 
 export default function WorkspaceSlugLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -142,7 +143,7 @@ export default function WorkspaceSlugLayout({ children }: { children: React.Reac
    * there, and would only poll an endpoint that answers BILLING_SUBSCRIPTION_NOT_FOUND every two
    * minutes for as long as somebody looks at the plan grid.
    */
-  const showUsageWarning = !isWorkspaceActivationPath(pathname);
+  const showUsageWarning = CREDITS_UI_ENABLED && !isWorkspaceActivationPath(pathname);
 
   // WT-515/WT-554 — no plan, no workspace. Wrapped here rather than per page because a paywall
   // with a page-shaped hole in it is not a paywall: /rooms could be gated and /documents

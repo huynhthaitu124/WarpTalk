@@ -3,7 +3,9 @@
 //! Env: `STRIPE_SECRET_KEY` (absent: checkout/portal answer 503 `STRIPE_NOT_CONFIGURED`),
 //! `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_BUSINESS`, `BILLING_SUCCESS_URL`,
 //! `BILLING_CANCEL_URL`, `BILLING_PORTAL_RETURN_URL` (defaults derive from `APP_BASE_URL`),
-//! `BILLING_TOPUP_USD_PER_CREDIT`, `COPILOT_STT_MODEL`.
+//! `BILLING_TOPUP_USD_PER_CREDIT`, `COPILOT_STT_MODEL`, `BILLING_CREDITS_ENABLED` (`true`/`1`:
+//! usage debits wallet credits and an empty wallet suspends AI; default off, usage is only
+//! recorded with its estimated OpenAI cost).
 
 use std::sync::Arc;
 
@@ -95,7 +97,13 @@ pub fn billing_config_from_env() -> BillingConfig {
     {
         cfg.topup_price_per_credit = p;
     }
+    cfg.debit_credits = credits_enabled();
     cfg
+}
+
+/// `BILLING_CREDITS_ENABLED` is `true` or `1` (default off).
+pub fn credits_enabled() -> bool {
+    env("BILLING_CREDITS_ENABLED").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 /// STT model recorded on copilot usage (`COPILOT_STT_MODEL`, default `gpt-4o-transcribe`).

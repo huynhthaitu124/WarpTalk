@@ -50,7 +50,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { getErrorStatus } from "@/lib/api/retry-policy";
 import { billingService } from "@/services/billing.service";
 import type { UserDto } from "@/types/auth";
-import { WORKSPACE_UI_ENABLED } from "@/lib/feature-flags";
+import { CREDITS_UI_ENABLED, WORKSPACE_UI_ENABLED } from "@/lib/feature-flags";
 
 function CreditBar({ workspaceId, canTopUp }: { workspaceId: string; canTopUp: boolean }) {
   const t = useTranslations("common.accountMenu");
@@ -202,7 +202,7 @@ export function AccountMenu({
           </div>
         </div>
 
-        {!isExternal && workspaceId ? (
+        {CREDITS_UI_ENABLED && !isExternal && workspaceId ? (
           <CreditBar workspaceId={workspaceId} canTopUp={isOwnerOrAdmin} />
         ) : null}
 

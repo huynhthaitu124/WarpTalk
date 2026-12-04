@@ -17,7 +17,7 @@ use crate::application::ports::{
 };
 use crate::domain::{
     CURRENCY_CREDITS, Priced, RateCard, RateEntry, ServiceState, UsageEvent, WalletFacts,
-    evaluate_state, map_stripe_status,
+    evaluate_state, map_stripe_status, openai_cost_usd,
 };
 
 pub struct PgBillingStore {
@@ -775,6 +775,7 @@ impl BillingStore for PgBillingStore {
         let details = json!({
             "feature": e.feature.as_str(), "model": e.model, "audioMs": e.audio_ms,
             "tokensIn": e.tokens_in, "tokensOut": e.tokens_out, "unpriced": priced.unpriced,
+            "costUsd": openai_cost_usd(e),
         });
         let inserted = sqlx::query(
             "INSERT INTO subscription.usage_records \

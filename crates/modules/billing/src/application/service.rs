@@ -41,6 +41,9 @@ pub struct BillingConfig {
     pub topup_min_credits: i64,
     pub topup_max_credits: i64,
     pub currency: String,
+    /// Debit wallet credits for metered usage (and suspend AI at 0). `false`: usage is only
+    /// recorded, with its estimated OpenAI cost.
+    pub debit_credits: bool,
 }
 
 impl Default for BillingConfig {
@@ -56,6 +59,7 @@ impl Default for BillingConfig {
             topup_min_credits: 1_000,
             topup_max_credits: 5_000_000,
             currency: "USD".into(),
+            debit_credits: true,
         }
     }
 }

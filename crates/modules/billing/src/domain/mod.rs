@@ -170,6 +170,58 @@ fn ceil_credits(x: f64) -> i64 {
     ((x - 1e-9).ceil().max(0.0)) as i64
 }
 
+/// OpenAI list prices (USD) used to estimate what an event cost on the API key. Per minute of
+/// audio for transcription models; per 1M tokens (in, out) otherwise. Matched by prefix, most
+/// specific first; realtime models by family. Estimates: the invoice is the truth.
+const AUDIO_USD_PER_MIN: &[(&str, f64)] = &[
+    ("gpt-4o-mini-transcribe", 0.003),
+    ("gpt-4o-transcribe", 0.006),
+    ("whisper-1", 0.006),
+    ("gpt-live-transcribe", 0.017),
+];
+const TOKEN_USD_PER_1M: &[(&str, f64, f64)] = &[
+    ("gpt-4.1-nano", 0.10, 0.40),
+    ("gpt-4.1-mini", 0.40, 1.60),
+    ("gpt-4.1", 2.00, 8.00),
+    ("gpt-4o-mini", 0.15, 0.60),
+    ("gpt-4o", 2.50, 10.00),
+    ("text-embedding-3-small", 0.02, 0.0),
+    ("text-embedding-3-large", 0.13, 0.0),
+];
+/// Text tokens of realtime models (`gpt-realtime*`, `gpt-4o*-realtime*`): mini and full.
+const REALTIME_MINI_USD_PER_1M: (f64, f64) = (0.60, 2.40);
+const REALTIME_USD_PER_1M: (f64, f64) = (4.00, 16.00);
+
+/// Estimated OpenAI cost of `e` in USD; `None` for BYO usage (someone else's key) or a model
+/// with no known price.
+pub fn openai_cost_usd(e: &UsageEvent) -> Option<f64> {
+    if e.boundary == Boundary::Byo {
+        return None;
+    }
+    let model = e.model.to_ascii_lowercase();
+    if e.audio_ms.unwrap_or(0) > 0 {
+        let per_min = AUDIO_USD_PER_MIN
+            .iter()
+            .find(|(m, _)| model.starts_with(m))?
+            .1;
+        return Some(e.audio_seconds() / 60.0 * per_min);
+    }
+    let (inp, out) = if model.contains("realtime") {
+        if model.contains("mini") {
+            REALTIME_MINI_USD_PER_1M
+        } else {
+            REALTIME_USD_PER_1M
+        }
+    } else {
+        TOKEN_USD_PER_1M
+            .iter()
+            .find(|(m, _, _)| model.starts_with(m))
+            .map(|(_, i, o)| (*i, *o))?
+    };
+    let tokens = |t: Option<i64>| t.unwrap_or(0).max(0) as f64 / 1_000_000.0;
+    Some(tokens(e.tokens_in) * inp + tokens(e.tokens_out) * out)
+}
+
 /// Price one event. Platform usage: ceil(quantity x rate), at least 1 credit when anything was
 /// used (BR-68). BYO usage costs 0 credits.
 pub fn price_event(card: &RateCard, e: &UsageEvent) -> Priced {
@@ -357,6 +409,61 @@ pub fn resolve_entitlements(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    fn cost_ev(
+        model: &str,
+        audio_ms: Option<i64>,
+        tin: Option<i64>,
+        tout: Option<i64>,
+    ) -> UsageEvent {
+        UsageEvent {
+            event_id: "e".into(),
+            workspace_id: Uuid::now_v7(),
+            room_id: None,
+            user_id: None,
+            feature: Feature::Stt,
+            model: model.into(),
+            audio_ms,
+            tokens_in: tin,
+            tokens_out: tout,
+            boundary: Boundary::Platform,
+            occurred_at: Utc::now(),
+            segment_id: None,
+        }
+    }
+
+    #[test]
+    fn openai_cost_prices_audio_tokens_and_realtime() {
+        let near = |a: Option<f64>, b: f64| (a.unwrap() - b).abs() < 1e-9;
+        // 60 s of gpt-4o-mini-transcribe = $0.003.
+        assert!(near(
+            openai_cost_usd(&cost_ev("gpt-4o-mini-transcribe", Some(60_000), None, None)),
+            0.003
+        ));
+        // gpt-4.1-mini: 1M in + 1M out = 0.40 + 1.60; "-mini" must not match "gpt-4.1".
+        assert!(near(
+            openai_cost_usd(&cost_ev(
+                "gpt-4.1-mini-2025",
+                None,
+                Some(1_000_000),
+                Some(1_000_000)
+            )),
+            2.0
+        ));
+        assert!(near(
+            openai_cost_usd(&cost_ev(
+                "gpt-4o-mini-realtime-preview",
+                None,
+                Some(1_000_000),
+                Some(0)
+            )),
+            0.60
+        ));
+        assert!(openai_cost_usd(&cost_ev("mystery", None, Some(10), Some(10))).is_none());
+        let mut byo = cost_ev("gpt-4.1-mini", None, Some(10), Some(10));
+        byo.boundary = Boundary::Byo;
+        assert!(openai_cost_usd(&byo).is_none());
+    }
 
     fn card() -> RateCard {
         RateCard {

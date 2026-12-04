@@ -823,6 +823,11 @@ pub async fn build(
             }
         }
     });
+    let billing_config = opts
+        .billing_config
+        .unwrap_or_else(crate::billing_wiring::billing_config_from_env);
+    // Credits off: copilot never stops on an empty wallet.
+    let credits_on = billing_config.debit_credits;
     let billing = BillingModule::new(BillingDeps {
         pool: pool.clone(),
         jwt: jwt.clone(),
@@ -835,9 +840,7 @@ pub async fn build(
             Arc::new(warptalk_billing::infrastructure::redis_state::RedisStateSink::new(c))
                 as Arc<dyn warptalk_billing::application::ports::ServiceStateSink>
         }),
-        config: opts
-            .billing_config
-            .unwrap_or_else(crate::billing_wiring::billing_config_from_env),
+        config: billing_config,
     });
     let server_stt = opts
         .copilot_server_stt
@@ -868,7 +871,12 @@ pub async fn build(
             usage: Arc::new(
                 warptalk_copilot::infrastructure::redis_adapters::RedisUsageSink::new(usage_conn),
             ),
-            gate: Arc::new(crate::billing_wiring::BillingCreditGate(billing.queries())),
+            gate: if credits_on {
+                Arc::new(crate::billing_wiring::BillingCreditGate(billing.queries()))
+                    as Arc<dyn warptalk_copilot::application::ports::CreditGate>
+            } else {
+                Arc::new(warptalk_copilot::application::ports::NoCreditGate)
+            },
             stt_model: crate::billing_wiring::copilot_stt_model(),
         });
         if let Some(stt) = server_stt {

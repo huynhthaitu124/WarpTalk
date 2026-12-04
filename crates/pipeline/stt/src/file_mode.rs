@@ -1,10 +1,13 @@
 //! Pseudo-live STT on the file transcription endpoint only (`STT_MODE=file`, experimental).
 //!
 //! No realtime socket. While the speaker talks, the turn's audio so far (its last
-//! [`PARTIAL_WINDOW_S`] seconds) is re-transcribed every [`PARTIAL_EVERY_S`] seconds of new audio
-//! and shown as the live partial. At commit the gated utterance is transcribed whole; that text
-//! is the turn's only segment. Costs ~3x one file pass per minute of speech (still well under the
-//! realtime model) and adds the file request's latency (~1-2 s) to every final.
+//! [`PARTIAL_WINDOW_S`] seconds) is re-transcribed on a growing window, at 1, 2, 4 and 8 s of turn
+//! audio and then every [`PARTIAL_MAX_STEP_S`] (the first words show early, a long turn is not
+//! resent every second), and shown as the live partial. Words two consecutive partials agree on
+//! are locked ([`PartialLock`]): later partials only change the words after them, so the live
+//! text stops flickering. At commit the gated utterance is transcribed whole; that text is the
+//! turn's only segment. Costs ~2x one file pass per minute of speech (well under the realtime
+//! model) and adds the file request's latency (~1-2 s) to every final.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -26,8 +29,10 @@ use crate::lang::{LangDetectConfig, relabel};
 use crate::turns::guess_language;
 
 const RATE: usize = 16_000;
-/// New audio (seconds) between two partial requests.
-pub const PARTIAL_EVERY_S: f32 = 2.5;
+/// Turn audio (seconds) at which the first partial is requested.
+pub const PARTIAL_FIRST_S: f32 = 1.0;
+/// Longest step (seconds of new audio) between two partials once the window has doubled up to it.
+pub const PARTIAL_MAX_STEP_S: f32 = 4.0;
 /// Partials re-transcribe at most this much of the turn's tail, so a long turn does not resend
 /// a growing buffer every few seconds.
 pub const PARTIAL_WINDOW_S: usize = 20;
@@ -114,7 +119,7 @@ impl SpeechToText for OpenAiFileStt {
             lang,
             sink,
             buf: Vec::new(),
-            since_partial: 0,
+            next_partial: first_partial_at(),
             prev_tail: Vec::new(),
             prev_end: None,
             turn: Arc::new(AtomicU64::new(0)),
@@ -131,6 +136,86 @@ impl SpeechToText for OpenAiFileStt {
 struct Latest {
     turn: u64,
     text: String,
+    /// Prefix lock of this turn's partials.
+    lock: PartialLock,
+}
+
+/// Turn length (samples) at which the first partial is requested.
+fn first_partial_at() -> usize {
+    (PARTIAL_FIRST_S * RATE as f32) as usize
+}
+
+/// Turn length (samples) for the next partial after one sent at `len` samples: the window doubles
+/// (1, 2, 4, 8 s) until a step reaches [`PARTIAL_MAX_STEP_S`], then grows by that step.
+fn next_partial_at(len: usize) -> usize {
+    let max_step = (PARTIAL_MAX_STEP_S * RATE as f32) as usize;
+    len + len.clamp(first_partial_at(), max_step)
+}
+
+/// Word compared without case and punctuation.
+fn word_key(w: &str) -> String {
+    w.chars()
+        .filter(|c| c.is_alphanumeric() || *c == '\'')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Locks the words of a turn's live text that two consecutive partials agree on (the
+/// LocalAgreement-2 rule of streaming Whisper): a locked word is shown as first written, later
+/// partials only change the words after the locked prefix.
+#[derive(Debug, Default)]
+struct PartialLock {
+    /// Words agreed by two consecutive partials, as shown.
+    locked: Vec<String>,
+    /// Words of the previous partial.
+    prev: Vec<String>,
+}
+
+/// How far a new partial may drift (in words) from the locked prefix's length when it is
+/// realigned on the last locked word.
+const LOCK_REALIGN_WORDS: usize = 3;
+
+impl PartialLock {
+    /// Live text to show for a new partial `text`.
+    fn apply(&mut self, text: &str) -> String {
+        let new: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+        let keys: Vec<String> = new.iter().map(|w| word_key(w)).collect();
+        // Extend the lock with what this partial and the previous one agree on.
+        let agreed = self
+            .prev
+            .iter()
+            .zip(&keys)
+            .take_while(|(p, k)| !k.is_empty() && word_key(p) == **k)
+            .count();
+        let n = self.locked.len();
+        let follows_lock = keys.len() >= n
+            && self
+                .locked
+                .iter()
+                .zip(&keys)
+                .all(|(l, k)| word_key(l) == *k);
+        if follows_lock && agreed > n {
+            self.locked.extend_from_slice(&new[n..agreed]);
+        }
+        self.prev = new.clone();
+        let n = self.locked.len();
+        // Words after the locked prefix: aligned on the last locked word when this partial reads
+        // the prefix differently, else by position.
+        let tail_from = if follows_lock || n == 0 {
+            n
+        } else {
+            let last = word_key(&self.locked[n - 1]);
+            let lo = n.saturating_sub(1 + LOCK_REALIGN_WORDS);
+            let hi = (n + LOCK_REALIGN_WORDS).min(keys.len());
+            (lo..hi)
+                .rev()
+                .find(|&i| keys[i] == last)
+                .map_or(n.min(keys.len()), |i| i + 1)
+        };
+        let mut shown = self.locked.clone();
+        shown.extend_from_slice(&new[tail_from.min(new.len())..]);
+        shown.join(" ")
+    }
 }
 
 struct Job {
@@ -153,8 +238,8 @@ struct FileSession {
     sink: mpsc::Sender<SttEvent>,
     /// Audio fed for the current turn.
     buf: Vec<f32>,
-    /// Samples fed since the last partial request.
-    since_partial: usize,
+    /// Turn length (samples) at which the next partial is requested.
+    next_partial: usize,
     /// Last [`OVERLAP_S`] of the previous committed turn's audio.
     prev_tail: Vec<f32>,
     /// When the previous committed turn's speech ended.
@@ -176,18 +261,18 @@ impl FileSession {
 
     fn next_turn(&mut self) -> u64 {
         self.buf.clear();
-        self.since_partial = 0;
+        self.next_partial = first_partial_at();
         self.turn.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     fn maybe_partial(&mut self) {
-        if (self.since_partial as f32) < PARTIAL_EVERY_S * RATE as f32
-            || self.partial_busy.swap(true, Ordering::SeqCst)
-        {
+        if self.buf.len() < self.next_partial || self.partial_busy.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.since_partial = 0;
+        self.next_partial = next_partial_at(self.buf.len());
         let start = self.buf.len().saturating_sub(PARTIAL_WINDOW_S * RATE);
+        // A window that no longer starts at the turn's start shifts every word: relock.
+        let slid = start > 0;
         let audio = self.buf[start..].to_vec();
         let (pass, sink, busy, turn, latest) = (
             self.pass.clone(),
@@ -199,20 +284,33 @@ impl FileSession {
         let id = turn.load(Ordering::SeqCst);
         let language = self.language(None);
         tokio::spawn(async move {
-            let text = pass.transcribe(&audio, language.as_deref(), None).await;
+            let scored = pass
+                .transcribe_scored(&audio, language.as_deref(), None, true)
+                .await;
             busy.store(false, Ordering::SeqCst);
-            let Some(text) = text.filter(|t| partial_ok(t, language.as_deref())) else {
+            // A short early window is where the model guesses most: drop unsure partials.
+            let Some(text) = scored
+                .filter(|t| !guard::low_confidence(&t.text, t.avg_logprob))
+                .map(|t| t.text)
+                .filter(|t| partial_ok(t, language.as_deref()))
+            else {
                 return;
             };
             if turn.load(Ordering::SeqCst) != id {
                 return;
             }
-            if let Ok(mut l) = latest.lock() {
-                *l = Latest {
-                    turn: id,
-                    text: text.clone(),
+            let text = {
+                let Ok(mut l) = latest.lock() else {
+                    return;
                 };
-            }
+                if l.turn != id || slid {
+                    l.turn = id;
+                    l.lock = PartialLock::default();
+                }
+                let text = l.lock.apply(&text);
+                l.text = text.clone();
+                text
+            };
             let _ = sink.send(SttEvent::Partial { text }).await;
         });
     }
@@ -230,7 +328,6 @@ impl SttSession for FileSession {
             return Err(SttError::Closed);
         }
         self.buf.extend_from_slice(pcm_16k);
-        self.since_partial += pcm_16k.len();
         self.maybe_partial();
         Ok(())
     }
@@ -667,6 +764,7 @@ mod tests {
         let latest = Arc::new(Mutex::new(Latest {
             turn: 1,
             text: "fallback words from the partial".into(),
+            lock: PartialLock::default(),
         }));
         let emitter = tokio::spawn(emit_loop(
             rx,
@@ -713,5 +811,61 @@ mod tests {
                 "|"
             ]
         );
+    }
+
+    #[test]
+    fn partial_window_doubles_then_steps() {
+        let s = |sec: f32| (sec * RATE as f32) as usize;
+        assert_eq!(first_partial_at(), s(1.0));
+        assert_eq!(next_partial_at(s(1.0)), s(2.0));
+        assert_eq!(next_partial_at(s(2.0)), s(4.0));
+        assert_eq!(next_partial_at(s(4.0)), s(8.0));
+        assert_eq!(next_partial_at(s(8.0)), s(12.0));
+        // A partial sent late (audio kept coming while one was in flight) still steps from there.
+        assert_eq!(next_partial_at(s(1.3)), s(2.6));
+    }
+
+    #[test]
+    fn partial_lock_grows_on_agreement() {
+        let mut lock = PartialLock::default();
+        assert_eq!(lock.apply("hello there"), "hello there");
+        assert!(lock.locked.is_empty());
+        // Second partial agrees on "hello there": both words lock, as this partial wrote them.
+        assert_eq!(lock.apply("Hello there, how are"), "Hello there, how are");
+        assert_eq!(lock.locked, vec!["Hello", "there,"]);
+        assert_eq!(
+            lock.apply("hello there how are you"),
+            "Hello there, how are you"
+        );
+        assert_eq!(lock.locked, vec!["Hello", "there,", "how", "are"]);
+    }
+
+    #[test]
+    fn partial_lock_keeps_locked_words_when_reread_differently() {
+        let mut lock = PartialLock::default();
+        lock.apply("we ship the build");
+        lock.apply("we ship the build today");
+        assert_eq!(lock.locked, vec!["we", "ship", "the", "build"]);
+        // The model rereads the start differently: locked words stay, the tail is realigned on
+        // the last locked word.
+        assert_eq!(
+            lock.apply("we shipped a build today at noon"),
+            "we ship the build today at noon"
+        );
+        assert_eq!(lock.locked, vec!["we", "ship", "the", "build"]);
+        // No anchor found: the tail starts at the locked length.
+        assert_eq!(
+            lock.apply("totally other words here and more"),
+            "we ship the build and more"
+        );
+    }
+
+    #[test]
+    fn partial_lock_handles_shorter_partial() {
+        let mut lock = PartialLock::default();
+        lock.apply("one two three");
+        lock.apply("one two three four");
+        assert_eq!(lock.apply("one two"), "one two three");
+        assert_eq!(lock.locked, vec!["one", "two", "three"]);
     }
 }

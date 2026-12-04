@@ -16,7 +16,7 @@ fn msg(data: String) -> StreamMessage {
 }
 
 #[tokio::test]
-async fn usage_entry_is_debited_once_and_garbage_is_fatal() {
+async fn usage_entry_is_recorded_once_without_debit_and_garbage_is_fatal() {
     let (Ok(db), Ok(redis)) = (std::env::var("DATABASE_URL"), std::env::var("REDIS_URL")) else {
         eprintln!("DATABASE_URL/REDIS_URL not set; skipping");
         return;
@@ -46,7 +46,8 @@ async fn usage_entry_is_debited_once_and_garbage_is_fatal() {
     .await
     .unwrap();
     assert_eq!(records, 1);
-    assert_eq!(balance, 1800 - 10);
+    // Credits are off by default: recorded, never debited.
+    assert_eq!(balance, 1800);
     let bad = handler.handle(&msg("{nope".into())).await.unwrap_err();
     assert!(matches!(bad, HandlerError::Fatal(_)));
 }
