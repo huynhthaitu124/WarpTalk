@@ -286,6 +286,8 @@ pub struct TranslateDubDeps {
 /// speech -> STT -> MT -> TTS -> dub, per room. See the module docs for the data flow.
 pub struct TranslateDubStage {
     deps: Arc<TranslateDubDeps>,
+    /// Bills MT tokens per room (`usage:events`); `None` meters nothing.
+    meter: Option<Arc<crate::usage::UsageMeter>>,
 }
 
 /// Stands in when no TTS provider is configured; never reached because `dub` is off.
@@ -321,7 +323,14 @@ impl TranslateDubStage {
     pub fn new(deps: TranslateDubDeps) -> Self {
         Self {
             deps: Arc::new(deps),
+            meter: None,
         }
+    }
+
+    /// Meters the MT tokens of every room this stage serves.
+    pub fn with_meter(mut self, meter: Arc<crate::usage::UsageMeter>) -> Self {
+        self.meter = Some(meter);
+        self
     }
 
     /// Wires the providers: the synthesizer gets the pre-warm decorator, voices resolve through
@@ -711,6 +720,10 @@ impl Ingest {
     }
 
     async fn on_segment(&mut self, seg: SttSegment) {
+        // Speech in a translating room: have MT sockets ready before the sentence is final.
+        if !mt_targets_for(&self.ctx.routes.borrow(), &seg.speaker, &seg.lang).is_empty() {
+            self.deps.translator.prewarm();
+        }
         if seg.is_partial {
             publish_partial_caption(&self.ctx, &seg).await;
             return;
@@ -1097,7 +1110,14 @@ impl DownstreamStage for TranslateDubStage {
 
         let mt = TranslationStage::spawn(
             MtDeps {
-                translator: deps.translator.clone(),
+                translator: match &self.meter {
+                    Some(m) => Arc::new(crate::usage::MeteredTranslator::new(
+                        deps.translator.clone(),
+                        m.clone(),
+                        ctx.room.to_string(),
+                    )),
+                    None => deps.translator.clone(),
+                },
                 glossary: deps.glossary.clone(),
                 targets: Arc::new(RoutesTargets {
                     routes: ctx.routes.clone(),
@@ -1187,6 +1207,7 @@ mod user_keyed_tests {
         use warptalk_kernel::{ParticipantId as Pid, UserId};
         let (pid, uid, other) = (Pid::new(), UserId::new(), Pid::new());
         let view = RoutesView::from_snapshot(&AudioRoutesSnapshot {
+            workspace_id: None,
             generated_at: Utc::now(),
             room_status: "Active".into(),
             translation_active: true,

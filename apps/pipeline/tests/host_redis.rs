@@ -59,6 +59,7 @@ fn host(env: &Env, id: &str, channel: &str, scan: Option<String>) -> PipelineHos
 
 fn snapshot(speakers: &[ParticipantId], active: bool, status: &str) -> AudioRoutesSnapshot {
     AudioRoutesSnapshot {
+        workspace_id: None,
         generated_at: Utc::now(),
         room_status: status.into(),
         translation_active: active,

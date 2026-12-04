@@ -45,7 +45,7 @@ pub mod turns;
 pub mod upsample;
 
 pub use config::{LogprobFilter, OpenAiSttConfig, base_language};
-pub use file_mode::OpenAiFileStt;
+pub use file_mode::{DEFAULT_FILE_MODEL, OpenAiFileStt};
 pub use lang::{Detected, Dominant, LangDetectConfig, detect, resolve_language};
 pub use pool::{PoolStats, WarmPool, WarmSocket, connect};
 pub use session::{OpenAiRealtimeStt, SessionHints, encode_pcm16_24k};

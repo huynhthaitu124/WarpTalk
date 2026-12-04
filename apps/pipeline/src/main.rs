@@ -36,6 +36,7 @@ use warptalk_pipeline::room_config::{RoomConfigSource, SettingsRoomConfig};
 use warptalk_pipeline::simulated::{SimParticipant, SimulatedTransport};
 use warptalk_pipeline::transport::MediaTransport;
 use warptalk_pipeline::tuning::{LatencyTuning, PipelineExtras};
+use warptalk_pipeline::usage::{self, MeteredStt, UsageMeter};
 use warptalk_pipeline::voice_state::RedisVoiceState;
 use warptalk_pipeline_runtime::testing::{FakeStt, energy_vad_factory};
 use warptalk_pipeline_runtime::{PipelineConfig, SpeechToText};
@@ -86,7 +87,11 @@ async fn main() -> anyhow::Result<()> {
     spawn_settings_bridge(settings, extras.clone(), cfg_tx);
     let (mt_rx, tts_rx, tuning_rx) = spawn_extras_bridge(extras, app.openai_api_key.clone());
 
-    let stt = build_stt(&app, &initial).await?;
+    // STT audio and MT tokens -> `usage:events` -> billing worker (rate card, wallet debit).
+    let meter = UsageMeter::new(Some(redis.clone()));
+    meter.spawn_flusher(usage::FLUSH_EVERY);
+    let (stt, stt_model) = build_stt(&app, &initial).await?;
+    let stt: Arc<dyn SpeechToText> = Arc::new(MeteredStt::new(stt, meter.clone(), stt_model));
     let glossary = Arc::new(RedisGlossaryProvider::new(Arc::new(RedisKv(redis.clone()))));
     spawn_invalidation_listener(glossary.clone(), redis_cfg.url.clone());
     let providers = build_providers(&app, &redis, &mt_rx, glossary).await?;
@@ -105,7 +110,8 @@ async fn main() -> anyhow::Result<()> {
                     voice.clone(),
                     voice,
                 )
-                .0,
+                .0
+                .with_meter(meter.clone()),
             )
         }
         None => {
@@ -147,6 +153,7 @@ async fn main() -> anyhow::Result<()> {
     info!("shutdown requested, draining rooms");
     let _ = stop_tx.send(true);
     runner.await.context("host task")?;
+    meter.flush().await;
     info!("bye");
     Ok(())
 }
@@ -329,10 +336,10 @@ async fn build_providers(
             .context("building the OpenAI chat provider")?;
         let mt_cfg = mt_rx.borrow().clone();
         let realtime = if mt_cfg.realtime.enabled {
-            let rt = RealtimeClient::new(mt_cfg.realtime.clone());
-            let warm = rt.warm_up().await;
-            info!(warm_sockets = warm, "OpenAI realtime MT ready");
-            Some(rt)
+            // No sockets at start-up: the pool opens when a room first needs a translation
+            // (`Translator::prewarm`) and closes after a quiet spell.
+            info!("OpenAI realtime MT ready (sockets open on demand)");
+            Some(RealtimeClient::new(mt_cfg.realtime.clone()))
         } else {
             None
         };
@@ -369,7 +376,7 @@ async fn build_providers(
 async fn build_stt(
     app: &AppConfig,
     settings: &PipelineSettings,
-) -> anyhow::Result<Arc<dyn SpeechToText>> {
+) -> anyhow::Result<(Arc<dyn SpeechToText>, String)> {
     if let Some(key) = &app.openai_api_key {
         let mut cfg = OpenAiSttConfig::new(key.clone());
         cfg.min_avg_logprob = settings.stt_min_avg_logprob;
@@ -390,19 +397,25 @@ async fn build_stt(
         if file_mode {
             if let Some(stt) = OpenAiFileStt::new(&cfg) {
                 info!("STT_MODE=file: pseudo-live STT on the file endpoint (no realtime socket)");
-                return Ok(Arc::new(stt));
+                let model = cfg
+                    .final_model
+                    .clone()
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| warptalk_stt::DEFAULT_FILE_MODEL.to_string());
+                return Ok((Arc::new(stt), model));
             }
             warn!("STT_MODE=file but the file STT could not start; using realtime");
         }
+        let model = cfg.model.clone();
         let stt = Arc::new(OpenAiRealtimeStt::new(cfg));
         let warm = stt.warm_up().await;
         info!(warm_sockets = warm, "OpenAI realtime STT ready");
-        return Ok(stt);
+        return Ok((stt, model));
     }
     match app.transport {
         TransportKind::Simulated => {
             warn!("OPENAI_API_KEY not set: using the fake STT (simulated transport only)");
-            Ok(Arc::new(FakeStt::default()))
+            Ok((Arc::new(FakeStt::default()), "fake".to_string()))
         }
         TransportKind::LiveKit => bail!("OPENAI_API_KEY is required (no STT provider configured)"),
     }

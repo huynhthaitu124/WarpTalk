@@ -53,7 +53,7 @@ impl Default for EndpointerConfig {
             vad_seek_boundary_after_ms: 4000,
             vad_short_turn_speech_ms: 1500,
             vad_sentence_hint_hangover_ms: 0,
-            chunk_duration_ms: 6000,
+            chunk_duration_ms: 8000,
             energy_floor_rms: 0.02,
             energy_relative_ratio: 0.4,
             energy_baseline_min_chunks: 3,

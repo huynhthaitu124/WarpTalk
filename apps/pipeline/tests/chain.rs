@@ -30,6 +30,7 @@ use warptalk_tts::{
 
 fn view(speakers: &[ParticipantId], langs: &[&str]) -> RoutesView {
     RoutesView::from_snapshot(&AudioRoutesSnapshot {
+        workspace_id: None,
         generated_at: Utc::now(),
         room_status: "Active".into(),
         translation_active: true,
@@ -60,6 +61,7 @@ fn view(speakers: &[ParticipantId], langs: &[&str]) -> RoutesView {
 /// Routes of `speaker` (user `user`, display name `name`) into `langs`.
 fn named_view(speaker: ParticipantId, user: UserId, name: &str, langs: &[&str]) -> RoutesView {
     RoutesView::from_snapshot(&AudioRoutesSnapshot {
+        workspace_id: None,
         generated_at: Utc::now(),
         room_status: "Active".into(),
         translation_active: true,

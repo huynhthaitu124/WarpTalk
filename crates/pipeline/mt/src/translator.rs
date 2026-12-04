@@ -22,10 +22,33 @@ use crate::prompt::{
 };
 use crate::realtime::{RealtimeCall, RealtimeClient};
 
+/// Provider tokens of one call (billing). Zero when the provider did not report them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input: u64,
+    pub output: u64,
+}
+
+impl TokenUsage {
+    pub fn add(&mut self, o: TokenUsage) {
+        self.input = self.input.saturating_add(o.input);
+        self.output = self.output.saturating_add(o.output);
+    }
+
+    pub fn of(u: &warptalk_llm::Usage) -> Self {
+        Self {
+            input: u64::from(u.total_input()),
+            output: u64::from(u.output),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TranslateOutput {
     pub text: String,
     pub model: String,
+    /// Tokens billed for this translation (fallback attempts included).
+    pub usage: TokenUsage,
     /// First text from the model (Realtime: first delta; chat: completion).
     pub first_token_at: Instant,
     pub done_at: Instant,
@@ -36,6 +59,7 @@ pub struct BatchOutput {
     /// Exactly `texts.len()` entries, in order.
     pub texts: Vec<String>,
     pub model: String,
+    pub usage: TokenUsage,
     pub done_at: Instant,
 }
 
@@ -47,6 +71,9 @@ pub trait Translator: Send + Sync {
     async fn translate_batch(&self, req: &BatchRequest) -> Result<BatchOutput, MtError>;
     /// Same-language tidy-up. The stage bounds it and verifies the result; this only asks.
     async fn polish(&self, text: &str, language: &str) -> Result<String, MtError>;
+    /// A room is about to need translations: open warm connections in the background.
+    /// Called often (every segment of a translating room), so it must be cheap.
+    fn prewarm(&self) {}
 }
 
 pub struct OpenAiTranslator {
@@ -88,7 +115,11 @@ impl OpenAiTranslator {
     }
 
     /// Chat call with bounded retries of transient errors (upstream: 2 retries, 0.5 s doubling).
-    async fn complete(&self, chat: &ChatConfig, req: Request) -> Result<String, MtError> {
+    async fn complete(
+        &self,
+        chat: &ChatConfig,
+        req: Request,
+    ) -> Result<(String, TokenUsage), MtError> {
         let mut delay = Duration::from_millis(chat.backoff_ms);
         let mut attempt = 0;
         loop {
@@ -107,7 +138,7 @@ impl OpenAiTranslator {
                     if text.is_empty() {
                         return Err(MtError::Empty);
                     }
-                    return Ok(text.to_string());
+                    return Ok((text.to_string(), TokenUsage::of(&resp.usage)));
                 }
                 Err(e) => {
                     let retryable = match &e {
@@ -135,11 +166,12 @@ impl OpenAiTranslator {
     ) -> Result<TranslateOutput, MtError> {
         let p = single_prompt(req);
         let r = self.build_request(&cfg.chat, p.system, p.user, cfg.chat.max_tokens);
-        let text = self.complete(&cfg.chat, r).await?;
+        let (text, usage) = self.complete(&cfg.chat, r).await?;
         let now = Instant::now();
         Ok(TranslateOutput {
             text,
             model: cfg.chat.model.clone(),
+            usage,
             first_token_at: now,
             done_at: now,
         })
@@ -148,6 +180,14 @@ impl OpenAiTranslator {
 
 #[async_trait]
 impl Translator for OpenAiTranslator {
+    fn prewarm(&self) {
+        if let Some(rt) = &self.realtime
+            && self.cfg.borrow().realtime.enabled
+        {
+            rt.prewarm();
+        }
+    }
+
     async fn translate(&self, req: &TranslateRequest) -> Result<TranslateOutput, MtError> {
         let cfg = self.snapshot();
         if cfg.realtime.enabled
@@ -162,6 +202,7 @@ impl Translator for OpenAiTranslator {
                     return Ok(TranslateOutput {
                         text: r.text,
                         model: cfg.realtime.model.clone(),
+                        usage: r.usage,
                         first_token_at: r.first_token_at,
                         done_at: Instant::now(),
                     });
@@ -181,6 +222,7 @@ impl Translator for OpenAiTranslator {
             return Ok(BatchOutput {
                 texts: Vec::new(),
                 model: cfg.chat.model.clone(),
+                usage: TokenUsage::default(),
                 done_at: Instant::now(),
             });
         }
@@ -199,11 +241,12 @@ impl Translator for OpenAiTranslator {
                 strict: true,
             });
         }
-        let raw = self.complete(&cfg.chat, r).await?;
+        let (raw, mut usage) = self.complete(&cfg.chat, r).await?;
         if let Some(texts) = parse_batch(&raw, n) {
             return Ok(BatchOutput {
                 texts,
                 model: cfg.chat.model.clone(),
+                usage,
                 done_at: Instant::now(),
             });
         }
@@ -228,11 +271,13 @@ impl Translator for OpenAiTranslator {
         for r in results {
             let o = r?;
             model = o.model;
+            usage.add(o.usage);
             texts.push(o.text);
         }
         Ok(BatchOutput {
             texts,
             model,
+            usage,
             done_at: Instant::now(),
         })
     }
@@ -247,6 +292,6 @@ impl Translator for OpenAiTranslator {
                 .saturating_add(128),
         );
         let r = self.build_request(&cfg.chat, polish::instruction(), text.to_string(), cap);
-        self.complete(&cfg.chat, r).await
+        self.complete(&cfg.chat, r).await.map(|(t, _)| t)
     }
 }

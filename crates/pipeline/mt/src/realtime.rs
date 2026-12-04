@@ -66,6 +66,8 @@ pub struct RealtimeReply {
     pub text: String,
     /// Arrival of the first text delta: the `mt_first_token` stamp.
     pub first_token_at: Instant,
+    /// `response.usage` of the `response.done` event (zero if absent).
+    pub usage: crate::translator::TokenUsage,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -83,9 +85,20 @@ pub struct RealtimeClient {
     warm_claims: AtomicU64,
     cold_connects: AtomicU64,
     discarded: AtomicU64,
-    /// Set once the periodic sweep runs (started by the first `warm_up`).
+    /// Set once the periodic sweep runs (started by the first `warm_up` or `prewarm`).
     maintained: AtomicBool,
+    /// Origin of `last_demand_ms`.
+    born: Instant,
+    /// Milliseconds after `born` of the last translation or prewarm, plus one (0 = never).
+    /// The pool is only kept warm while this is recent: rooms that never translate (one
+    /// meeting language) hold no sockets at all.
+    last_demand_ms: AtomicU64,
 }
+
+/// A pool that has not been asked for a translation this long is closed and not refilled.
+const IDLE_RELEASE: Duration = Duration::from_secs(5 * 60);
+/// Period of the background sweep.
+const SWEEP_EVERY: Duration = Duration::from_secs(15);
 
 fn still_open(ws: &mut WsStream) -> bool {
     loop {
@@ -107,7 +120,49 @@ impl RealtimeClient {
             cold_connects: AtomicU64::new(0),
             discarded: AtomicU64::new(0),
             maintained: AtomicBool::new(false),
+            born: Instant::now(),
+            last_demand_ms: AtomicU64::new(0),
         })
+    }
+
+    fn mark_demand(&self) {
+        let ms = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+        self.last_demand_ms.store(ms + 1, Ordering::Relaxed);
+    }
+
+    /// A translation was asked for (or announced) within [`IDLE_RELEASE`].
+    fn wanted(&self) -> bool {
+        match self.last_demand_ms.load(Ordering::Relaxed) {
+            0 => false,
+            at => {
+                let now = u64::try_from(self.born.elapsed().as_millis()).unwrap_or(u64::MAX);
+                now.saturating_sub(at - 1) < IDLE_RELEASE.as_millis() as u64
+            }
+        }
+    }
+
+    /// Starts the periodic sweep once.
+    fn maintain(self: &Arc<Self>) {
+        if self.cfg.pool_size > 0 && !self.maintained.swap(true, Ordering::Relaxed) {
+            let me = Arc::downgrade(self);
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(SWEEP_EVERY);
+                tick.tick().await;
+                loop {
+                    tick.tick().await;
+                    let Some(me) = me.upgrade() else { break };
+                    me.sweep();
+                }
+            });
+        }
+    }
+
+    /// A room is about to translate: open the pool (in the background) and keep it warm for
+    /// [`IDLE_RELEASE`]. Cheap enough to call on every segment.
+    pub fn prewarm(self: &Arc<Self>) {
+        self.mark_demand();
+        self.maintain();
+        self.refill();
     }
 
     fn lock(&self) -> MutexGuard<'_, VecDeque<Sock>> {
@@ -164,38 +219,41 @@ impl RealtimeClient {
         }
     }
 
-    /// Dials `pool_size` sockets concurrently; returns how many succeeded.
+    /// Dials `pool_size` sockets concurrently and counts as demand; returns how many
+    /// succeeded. The service no longer calls this at start-up (see [`Self::prewarm`]).
     pub async fn warm_up(self: &Arc<Self>) -> usize {
+        self.mark_demand();
         let r = futures::future::join_all((0..self.cfg.pool_size).map(|_| self.open_one())).await;
-        if self.cfg.pool_size > 0 && !self.maintained.swap(true, Ordering::Relaxed) {
-            let me = self.clone();
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(Duration::from_secs(15));
-                tick.tick().await;
-                loop {
-                    tick.tick().await;
-                    me.sweep();
-                }
-            });
-        }
+        self.maintain();
         r.into_iter().filter(|ok| *ok).count()
     }
 
     /// Drops dead/aged idle sockets and tops the pool up, so a quiet spell does not leave the
-    /// next translation a stale socket (timeout, then chat fallback).
+    /// next translation a stale socket (timeout, then chat fallback). Once nothing has asked
+    /// for a translation in [`IDLE_RELEASE`], closes the idle sockets instead.
     fn sweep(self: &Arc<Self>) {
+        let wanted = self.wanted();
         {
             let mut idle = self.lock();
             let before = idle.len();
-            idle.retain_mut(|s| self.usable(s));
-            let dropped = (before - idle.len()) as u64;
-            self.discarded.fetch_add(dropped, Ordering::Relaxed);
+            if wanted {
+                idle.retain_mut(|s| self.usable(s));
+                let dropped = (before - idle.len()) as u64;
+                self.discarded.fetch_add(dropped, Ordering::Relaxed);
+            } else if before > 0 {
+                idle.clear();
+                debug!(closed = before, "realtime MT pool idle, sockets closed");
+            }
         }
         self.refill();
     }
 
-    /// Background top-up to `pool_size`, counting dials in flight.
+    /// Background top-up to `pool_size`, counting dials in flight. No-op while the pool is
+    /// not wanted (no translation asked for recently).
     pub fn refill(self: &Arc<Self>) {
+        if !self.wanted() {
+            return;
+        }
         let have = self.lock().len() + self.inflight.load(Ordering::Relaxed);
         for _ in have..self.cfg.pool_size {
             self.inflight.fetch_add(1, Ordering::Relaxed);
@@ -213,6 +271,8 @@ impl RealtimeClient {
     }
 
     async fn claim(self: &Arc<Self>) -> Result<Sock, MtError> {
+        self.mark_demand();
+        self.maintain();
         let mut found = None;
         loop {
             let Some(mut s) = self.lock().pop_back() else {
@@ -348,9 +408,14 @@ impl RealtimeClient {
                     if out.is_empty() {
                         return Err(MtError::Empty);
                     }
+                    let u = &v["response"]["usage"];
                     return Ok(RealtimeReply {
                         text: out,
                         first_token_at: first_token_at.unwrap_or_else(Instant::now),
+                        usage: crate::translator::TokenUsage {
+                            input: u["input_tokens"].as_u64().unwrap_or(0),
+                            output: u["output_tokens"].as_u64().unwrap_or(0),
+                        },
                     });
                 }
                 _ => {}

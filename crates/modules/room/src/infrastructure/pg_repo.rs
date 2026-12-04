@@ -344,6 +344,7 @@ async fn build_snapshot(
         room_status: room.status.as_str().to_owned(),
         translation_active: room.translation_active,
         room_languages: room_languages(&room.source_language, &room.target_languages),
+        workspace_id: Some(room.workspace_id),
         routes: rows
             .into_iter()
             .map(|r| AudioRoute {

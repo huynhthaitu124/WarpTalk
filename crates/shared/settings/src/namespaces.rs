@@ -53,7 +53,7 @@ impl Default for PipelineSettings {
     fn default() -> Self {
         Self {
             flash_mode_default: true,
-            chunk_duration_ms: 6000,
+            chunk_duration_ms: 8000,
             vad_threshold: 0.35,
             vad_release_threshold: 0.20,
             vad_pre_speech_ms: 384,
@@ -146,7 +146,7 @@ impl Default for SuggestionSettings {
         Self {
             enabled: true,
             decide_model: "gpt-4o-mini".into(),
-            generate_model: "gpt-4.1".into(),
+            generate_model: "gpt-4.1-mini".into(),
             decide_max_tokens: 64,
             generate_max_tokens: 200,
             temperature: 0.2,

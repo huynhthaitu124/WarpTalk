@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use warptalk_pipeline_runtime::{
     CommitRequest, SessionParams, SpeechToText, SttError, SttEvent, SttSegment, SttSession,
 };
 
 use crate::config::{OpenAiSttConfig, base_language};
-use crate::final_pass::{FinalPass, hallucinated};
+use crate::final_pass::{FinalPass, Transcript, hallucinated};
 use crate::guard;
 use crate::lang::{LangDetectConfig, relabel};
 use crate::turns::guess_language;
@@ -41,6 +41,20 @@ pub const OVERLAP_S: f32 = 1.5;
 const BACK_TO_BACK: Duration = Duration::from_millis(600);
 /// A turn at least this long establishes the speaker's language (same as the realtime path).
 const ESTABLISH_MIN_SPEECH_MS: u32 = 1_500;
+/// Speech the endpointer misses on fast or overlapped speech (clipped onsets, short pauses it
+/// counts as silence): added to the measured speech for the guard's speaking-rate budget.
+const VAD_MARGIN_MS: u32 = 600;
+
+/// Speech time the guard may assume for a turn: the measured speech, a margin for what the
+/// endpointer misses, and the prepended tail of the previous turn when there is one, never more
+/// than the audio actually sent. The whole sent audio is not the budget: it includes silence
+/// padding (a 0.3 s cough can arrive in 2.5 s of audio), which would let invented sentences pass.
+fn guard_budget_ms(speech_ms: u32, audio_ms: u32, tail_ms: u32) -> u32 {
+    let budget = speech_ms
+        .saturating_add(VAD_MARGIN_MS)
+        .saturating_add(tail_ms);
+    budget.min(audio_ms.max(speech_ms))
+}
 
 /// [`SpeechToText`] over the file transcription endpoint (see the module docs).
 #[derive(Debug, Clone)]
@@ -121,12 +135,14 @@ struct Latest {
 
 struct Job {
     turn: u64,
-    text: JoinHandle<Option<String>>,
+    text: JoinHandle<Option<Transcript>>,
     hint: Option<String>,
     speech_ms: u32,
-    /// Length of the audio sent, previous turn's tail included: the guard's budget, since the
-    /// model transcribes all of it (VAD speech time undercounts overlapped or fast speech).
+    /// Length of the audio sent, previous turn's tail and silence padding included: the cap of
+    /// the guard's budget (see [`guard_budget_ms`]).
     audio_ms: u32,
+    /// Length of the previous turn's tail prepended to this turn's audio (0 when not overlapped).
+    tail_ms: u32,
     /// The audio starts with the previous turn's tail: trim words repeating its text.
     overlapped: bool,
 }
@@ -239,6 +255,11 @@ impl SttSession for FileSession {
             });
         let tail_len = ((OVERLAP_S * RATE as f32) as usize).min(audio.len());
         let tail = audio[audio.len() - tail_len..].to_vec();
+        let tail_ms = if overlapped {
+            (self.prev_tail.len() as u64 * 1000 / RATE as u64) as u32
+        } else {
+            0
+        };
         if overlapped {
             let mut joined = std::mem::take(&mut self.prev_tail);
             joined.extend_from_slice(&audio);
@@ -249,7 +270,9 @@ impl SttSession for FileSession {
         let speech_ms = req.utterance.speech_ms;
         let samples = audio.len();
         let text = tokio::spawn(async move {
-            let text = pass.transcribe(&audio, language.as_deref(), None).await;
+            let text = pass
+                .transcribe_scored(&audio, language.as_deref(), None, true)
+                .await;
             if text.is_none() {
                 warn!(
                     samples,
@@ -265,6 +288,7 @@ impl SttSession for FileSession {
                 hint,
                 speech_ms,
                 audio_ms: (samples as u64 * 1000 / RATE as u64) as u32,
+                tail_ms,
                 overlapped,
             })
             .map_err(|_| SttError::Closed)?;
@@ -306,13 +330,17 @@ async fn emit_loop(
             }
         };
         // The request failed or timed out: the last partial of this turn is better than nothing.
-        let text = text.or_else(|| {
-            latest
-                .lock()
-                .ok()
-                .filter(|l| l.turn == job.turn && !l.text.is_empty())
-                .map(|l| l.text.clone())
-        });
+        let (text, avg_logprob) = match text {
+            Some(t) => (Some(t.text), t.avg_logprob),
+            None => (
+                latest
+                    .lock()
+                    .ok()
+                    .filter(|l| l.turn == job.turn && !l.text.is_empty())
+                    .map(|l| l.text.clone()),
+                None,
+            ),
+        };
         if text.is_none() {
             warn!(
                 turn = job.turn,
@@ -334,7 +362,8 @@ async fn emit_loop(
                 &t,
                 job.hint.as_deref(),
                 job.speech_ms,
-                job.speech_ms.max(job.audio_ms),
+                guard_budget_ms(job.speech_ms, job.audio_ms, job.tail_ms),
+                avg_logprob,
             )
         });
         let segment = segment.filter(|(t, _)| {
@@ -440,18 +469,19 @@ impl Labeller {
         text: &str,
         hint: Option<&str>,
         speech_ms: u32,
-        audio_ms: u32,
+        budget_ms: u32,
+        avg_logprob: Option<f32>,
     ) -> Option<(String, String)> {
         let hint = hint
             .map(base_language)
             .filter(|h| !h.is_empty() && h != "auto");
         let candidates = self.candidates();
-        if let Err(why) = guard::check_with(text, Some(audio_ms), hint.as_deref(), &candidates) {
+        if let Err(why) = guard::check_with(text, Some(budget_ms), hint.as_deref(), &candidates) {
             info!(
                 text,
                 ?why,
                 speech_ms,
-                audio_ms,
+                budget_ms,
                 "stt file mode: turn rejected"
             );
             return None;
@@ -460,6 +490,16 @@ impl Labeller {
             info!(text, "stt file mode: invented phrase dropped");
             return None;
         }
+        if guard::low_confidence(text, avg_logprob) {
+            info!(
+                text,
+                ?avg_logprob,
+                speech_ms,
+                "stt file mode: unsure turn dropped"
+            );
+            return None;
+        }
+        debug!(text, ?avg_logprob, speech_ms, "stt file mode: turn kept");
         let label = hint.unwrap_or_else(|| guess_language(text).to_string());
         let lang = relabel(text, &label, &candidates, &LangDetectConfig::default())
             .map_or(label, str::to_owned);
@@ -475,15 +515,88 @@ impl Labeller {
 mod tests {
     use super::*;
 
+    /// Turns from a production log (speech_ms as measured; audio padded to >= 2.5 s) that the
+    /// speech-only budget rejected as TooLongForAudio although they were real speech.
+    #[test]
+    fn guard_budget_keeps_fast_real_speech() {
+        let cases = [
+            // (text, speech_ms, audio_ms, tail_ms)
+            (
+                "but it's certainly not a silver bullet, and we're treating it as another tool, a",
+                2_656,
+                4_500,
+                0,
+            ),
+            (
+                "another tool, another layer in our agent's environment.",
+                1_184,
+                3_500,
+                1_500,
+            ),
+            (
+                "is property-based testing as well for UIs, so we use this library called Bombadil",
+                1_568,
+                4_000,
+                1_500,
+            ),
+            (
+                "custom virtualization library and we use them there to check them out.",
+                1_792,
+                4_000,
+                1_500,
+            ),
+            (
+                "Xong rồi anh lấy đá xuống xong rồi anh mới đổ đi.",
+                992,
+                2_600,
+                0,
+            ),
+        ];
+        for (text, speech, audio, tail) in cases {
+            let budget = guard_budget_ms(speech, audio, tail);
+            assert_eq!(guard::check(text, Some(budget), None), Ok(()), "{text}");
+        }
+    }
+
+    /// Silence padding must not widen the budget: a short noise turn sent in 2.5 s of audio
+    /// still rejects a fluent invented sentence.
+    #[test]
+    fn guard_budget_ignores_silence_padding() {
+        assert_eq!(guard_budget_ms(320, 2_528, 0), 920);
+        assert_eq!(guard_budget_ms(2_000, 2_100, 0), 2_100);
+        assert_eq!(guard_budget_ms(1_000, 0, 0), 1_000);
+        let budget = guard_budget_ms(500, 2_500, 0);
+        assert_eq!(
+            guard::check(
+                "Thank you very much for watching this video",
+                Some(budget),
+                Some("en")
+            ),
+            Err(guard::Rejection::TooLongForAudio)
+        );
+        let invented = "Cảm ơn các bạn đã theo dõi và hẹn gặp lại các bạn trong video tiếp theo";
+        let budget = guard_budget_ms(600, 2_600, 0);
+        assert_eq!(
+            guard::check(invented, Some(budget), Some("vi")),
+            Err(guard::Rejection::TooLongForAudio)
+        );
+    }
+
     #[test]
     fn labeller_uses_hint_and_guess() {
         let mut l = Labeller::new(vec![]);
         let (_, lang) = l
-            .segment("Xin chào mọi người hôm nay", None, 2_000, 2_000)
+            .segment("Xin chào mọi người hôm nay", None, 2_000, 2_000, None)
             .unwrap();
         assert_eq!(lang, "vi");
         let (_, lang) = l
-            .segment("Today we talk about agents", Some("en-US"), 2_000, 2_000)
+            .segment(
+                "Today we talk about agents",
+                Some("en-US"),
+                2_000,
+                2_000,
+                None,
+            )
             .unwrap();
         assert_eq!(lang, "en");
     }
@@ -492,13 +605,22 @@ mod tests {
     fn labeller_drops_noise() {
         let mut l = Labeller::new(vec!["en".into()]);
         assert!(
-            l.segment("Thanks for watching!", None, 3_000, 3_000)
+            l.segment("Thanks for watching!", None, 3_000, 3_000, None)
                 .is_none()
         );
-        assert!(l.segment("それ kiểu sách", None, 800, 800).is_none());
+        assert!(l.segment("それ kiểu sách", None, 800, 800, None).is_none());
         // Far more text than the audio could hold.
         let long = "word ".repeat(60);
-        assert!(l.segment(long.trim(), Some("en"), 1_000, 1_000).is_none());
+        assert!(
+            l.segment(long.trim(), Some("en"), 1_000, 1_000, None)
+                .is_none()
+        );
+        // The model was unsure of a short line read from noise.
+        assert!(l.segment("Hallo.", None, 600, 600, Some(-1.1)).is_none());
+        assert!(
+            l.segment("Okay.", Some("en"), 600, 600, Some(-0.1))
+                .is_some()
+        );
     }
 
     #[test]
@@ -555,7 +677,10 @@ mod tests {
         ));
         let slow = tokio::spawn(async {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            Some("first turn text here".to_string())
+            Some(Transcript {
+                text: "first turn text here".to_string(),
+                avg_logprob: Some(-0.2),
+            })
         });
         let failed = tokio::spawn(async { None });
         let job = |turn, text| Job {
@@ -564,6 +689,7 @@ mod tests {
             hint: Some("en".into()),
             speech_ms: 3_000,
             audio_ms: 3_000,
+            tail_ms: 0,
             overlapped: false,
         };
         jobs.send(job(0, slow)).unwrap();

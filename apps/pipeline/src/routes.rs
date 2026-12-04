@@ -57,6 +57,8 @@ pub struct RoutesView {
     pub routes: Vec<AudioRoute>,
     /// The room's declared languages (`auto` dropped): STT code-switching hints.
     pub room_languages: Vec<String>,
+    /// Owner of the room (billing of STT/MT usage); `None` in old snapshots.
+    pub workspace_id: Option<uuid::Uuid>,
 }
 
 /// Route states that no longer need audio processed.
@@ -124,6 +126,7 @@ impl RoutesView {
                 .filter(|l| !l.is_empty() && l.as_str() != "auto")
                 .cloned()
                 .collect(),
+            workspace_id: s.workspace_id.map(|w| w.as_uuid()),
         }
     }
 
@@ -179,6 +182,7 @@ mod tests {
 
     fn snap(routes: Vec<AudioRoute>, active: bool, status: &str) -> AudioRoutesSnapshot {
         AudioRoutesSnapshot {
+            workspace_id: None,
             generated_at: Utc::now(),
             room_status: status.into(),
             translation_active: active,

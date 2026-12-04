@@ -19,6 +19,7 @@ use warptalk_pipeline_runtime::testing::{FakeStt, energy_vad_factory};
 
 fn view(speakers: &[ParticipantId], active: bool) -> RoutesView {
     RoutesView::from_snapshot(&AudioRoutesSnapshot {
+        workspace_id: None,
         generated_at: Utc::now(),
         room_status: "Active".into(),
         translation_active: active,
@@ -138,6 +139,7 @@ async fn audio_by_user_identity_reaches_speaker_keyed_by_participant() {
     let (_tx, cfg) = watch::channel(PipelineConfig::default());
     // the snapshot names the user behind the participant
     let snap = AudioRoutesSnapshot {
+        workspace_id: None,
         generated_at: Utc::now(),
         room_status: "Active".into(),
         translation_active: true,
@@ -197,6 +199,7 @@ async fn run_identities(
     let user = UserId::new();
     let bridge_user: UserId = warptalk_pipeline::BRIDGE_IDENTITY.parse().unwrap();
     let mut snapshot = AudioRoutesSnapshot {
+        workspace_id: None,
         generated_at: Utc::now(),
         room_status: "Active".into(),
         translation_active: true,

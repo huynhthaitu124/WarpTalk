@@ -186,6 +186,10 @@ pub struct AudioRoutesSnapshot {
     pub translation_active: bool,
     pub room_languages: Vec<String>,
     pub routes: Vec<AudioRoute>,
+    /// Workspace that owns the room: the pipeline bills STT/MT usage to it. Absent in old
+    /// snapshots (usage is then not metered).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -419,6 +423,7 @@ mod tests {
     #[test]
     fn routes_snapshot() {
         let s = AudioRoutesSnapshot {
+            workspace_id: None,
             generated_at: Utc::now(),
             room_status: "IN_PROGRESS".into(),
             translation_active: true,

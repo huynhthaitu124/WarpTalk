@@ -298,3 +298,24 @@ async fn polish_asks_chat_model_with_guardian_instruction() {
     assert!(r.system.unwrap().contains("do NOT translate"));
     assert!(r.max_output_tokens.unwrap() <= 512);
 }
+
+#[tokio::test]
+async fn realtime_pool_opens_only_on_demand() {
+    let (url, _st) = spawn_server(Mode::Reply).await;
+    let llm = FakeLlm::new(false, |_, _| Ok("chat".into()));
+    let (t, rt, _tx) = translator(cfg(&url), true, llm);
+    let rt = rt.unwrap();
+    // Nothing asked for a translation: refill dials nothing.
+    rt.refill();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(rt.stats().idle, 0);
+    // A translating room announces itself: the pool opens in the background.
+    t.prewarm();
+    let t0 = Instant::now();
+    while rt.stats().idle < 2 && t0.elapsed() < Duration::from_secs(2) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(rt.stats().idle, 2);
+    t.translate(&req("Hello.")).await.unwrap();
+    assert_eq!(rt.stats().cold_connects, 0);
+}

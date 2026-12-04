@@ -35,11 +35,18 @@ pub use warptalk_stripe as stripe;
 
 pub const MIGRATIONS: ModuleMigrations = ModuleMigrations {
     module: "subscription",
-    migrations: &[Migration {
-        version: 1,
-        name: "init",
-        sql: include_str!("../migrations/0001_init.sql"),
-    }],
+    migrations: &[
+        Migration {
+            version: 1,
+            name: "init",
+            sql: include_str!("../migrations/0001_init.sql"),
+        },
+        Migration {
+            version: 2,
+            name: "mt_rate_card",
+            sql: include_str!("../migrations/0002_mt_rate_card.sql"),
+        },
+    ],
 };
 
 pub struct BillingDeps {

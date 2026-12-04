@@ -37,7 +37,27 @@ pub enum Rejection {
     /// A short non-Latin line ("います") from a speaker pinned to a Latin-script language: the
     /// decoder ignoring the pin on noise or foreign speech, never what was said.
     WrongScript,
+    /// The decoder looping ("the the the the", "ok ok ok ok ok ok ok ok"): one word run four
+    /// times in a row, or a long line made of a handful of words.
+    Repetition,
+    /// The model itself was unsure (low mean token logprob): a short turn read from noise
+    /// ("Hallo.", "A fovala.") or a long one it guessed through.
+    LowConfidence,
 }
+
+/// Same word this many times in a row is a decoder loop.
+const LOOP_RUN: usize = 4;
+/// Lines of at least this many words are checked for low word variety.
+const VARIETY_MIN_WORDS: usize = 8;
+/// Below this share of distinct words a long line is a loop.
+const MIN_WORD_VARIETY: f32 = 0.3;
+/// Turns of at most this many words count as short for [`low_confidence`].
+const SHORT_TURN_WORDS: usize = 3;
+/// Mean token logprob floor of short turns: they carry little context, so an invented one is
+/// the commonest error and costs the least to drop.
+const SHORT_MIN_AVG_LOGPROB: f32 = -0.7;
+/// Mean token logprob floor of longer turns (only guesses through noise sink this low).
+const MIN_AVG_LOGPROB: f32 = -1.2;
 
 /// Non-Latin lines up to this many letters count as stray fragments for [`wrong_script`];
 /// longer ones may be real foreign speech and stay (the client can then offer a language).
@@ -113,6 +133,9 @@ pub fn check_with(
     if wrong_script(text, declared) {
         return Err(Rejection::WrongScript);
     }
+    if repeats(text) {
+        return Err(Rejection::Repetition);
+    }
     let Some(ms) = speech_ms else { return Ok(()) };
     let syllables = syllables(text) as f32;
     let allowed = RATE_SLACK_SYLLABLES + MAX_SYLLABLES_PER_S * ms as f32 / 1000.0;
@@ -139,6 +162,44 @@ pub fn check_with(
         }
     }
     Ok(())
+}
+
+/// A decoder loop: one word [`LOOP_RUN`] times in a row, or a line of [`VARIETY_MIN_WORDS`]+
+/// words with under [`MIN_WORD_VARIETY`] distinct ones.
+pub(crate) fn repeats(text: &str) -> bool {
+    let ws: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let looped = ws
+        .windows(LOOP_RUN)
+        .any(|win| win.iter().all(|w| *w == win[0]));
+    if looped {
+        return true;
+    }
+    if ws.len() < VARIETY_MIN_WORDS {
+        return false;
+    }
+    let distinct = ws.iter().collect::<std::collections::HashSet<_>>().len();
+    (distinct as f32) < MIN_WORD_VARIETY * ws.len() as f32
+}
+
+/// The model's own confidence in `text` is too low to show it. `None` (no logprobs) never
+/// rejects.
+pub fn low_confidence(text: &str, avg_logprob: Option<f32>) -> bool {
+    let Some(lp) = avg_logprob else { return false };
+    let floor = if words(text) <= SHORT_TURN_WORDS {
+        SHORT_MIN_AVG_LOGPROB
+    } else {
+        MIN_AVG_LOGPROB
+    };
+    lp < floor
 }
 
 /// Script family of a letter (`None` for punctuation, digits and symbols).
@@ -253,6 +314,39 @@ mod tests {
         assert_eq!(check("Yeah.", Some(500), Some("en")), Ok(()));
         // A Vietnamese speaker's short Vietnamese reply is fine.
         assert_eq!(check("Chưa.", Some(400), Some("vi")), Ok(()));
+    }
+
+    #[test]
+    fn decoder_loops_are_rejected() {
+        assert_eq!(
+            check("the the the the", None, None),
+            Err(Rejection::Repetition)
+        );
+        assert_eq!(
+            check("ok ok, ok. ok yes ok ok ok ok ok", None, None),
+            Err(Rejection::Repetition)
+        );
+        // Real repetition people do say stays.
+        assert_eq!(check("no no no, wait", None, None), Ok(()));
+        assert_eq!(
+            check(
+                "we need to test it and test it again before the release",
+                None,
+                None
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn unsure_short_turns_are_dropped_and_long_ones_get_more_room() {
+        assert!(low_confidence("Hallo.", Some(-0.9)));
+        assert!(low_confidence("A fovala.", Some(-1.4)));
+        assert!(!low_confidence("Yes.", Some(-0.2)));
+        assert!(!low_confidence("Hallo.", None));
+        let long = "so the second item on the agenda is the budget review";
+        assert!(!low_confidence(long, Some(-0.9)));
+        assert!(low_confidence(long, Some(-1.5)));
     }
 
     #[test]

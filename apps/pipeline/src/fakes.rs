@@ -93,6 +93,7 @@ impl Translator for FakeMt {
         Ok(TranslateOutput {
             text: format!("[{}] {}", req.target_lang, req.text),
             model: "fake-realtime".into(),
+            usage: Default::default(),
             first_token_at,
             done_at: Instant::now(),
         })
@@ -113,6 +114,7 @@ impl Translator for FakeMt {
                 .map(|t| format!("[{}] {t}", req.target_lang))
                 .collect(),
             model: "fake-batch".into(),
+            usage: Default::default(),
             done_at: Instant::now(),
         })
     }

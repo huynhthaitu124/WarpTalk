@@ -43,5 +43,5 @@ pub use stage::{
     MtDeps, MtOutputs, STAGE_MT_DONE, STAGE_MT_FIRST_TOKEN, STAGE_MT_ORDER_WAIT, StageHandle,
     TranslationStage,
 };
-pub use translator::{BatchOutput, OpenAiTranslator, TranslateOutput, Translator};
+pub use translator::{BatchOutput, OpenAiTranslator, TokenUsage, TranslateOutput, Translator};
 pub use types::{MtEvent, MtStamps, SkipReason, SpeculativeHint, Translation};

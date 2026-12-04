@@ -10,7 +10,9 @@
 
 use std::time::Duration;
 
-use tracing::debug;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tracing::{debug, warn};
 
 use crate::config::OpenAiSttConfig;
 use crate::turns::clean_text;
@@ -36,6 +38,8 @@ pub struct FinalPass {
     url: String,
     api_key: String,
     model: String,
+    /// Token logprobs are still requested (cleared when the model rejects the selector).
+    logprobs: AtomicBool,
 }
 
 impl std::fmt::Debug for FinalPass {
@@ -62,6 +66,7 @@ impl FinalPass {
             client,
             url: cfg.final_url.clone(),
             api_key: cfg.api_key.clone(),
+            logprobs: AtomicBool::new(model.starts_with("gpt-4o")),
             model: model.to_string(),
         })
     }
@@ -77,10 +82,25 @@ impl FinalPass {
         language: Option<&str>,
         prompt: Option<&str>,
     ) -> Option<String> {
+        self.transcribe_scored(pcm_16k, language, prompt, false)
+            .await
+            .map(|t| t.text)
+    }
+
+    /// Like [`Self::transcribe`], with the average token logprob when `scored` and the model
+    /// returns them (`gpt-4o*-transcribe`). A model that rejects the selector is retried once
+    /// without it and never asked again.
+    pub async fn transcribe_scored(
+        &self,
+        pcm_16k: &[f32],
+        language: Option<&str>,
+        prompt: Option<&str>,
+        scored: bool,
+    ) -> Option<Transcript> {
         if pcm_16k.len() < MIN_SAMPLES {
             return None;
         }
-        let boundary = format!("warptalk-{:016x}", pcm_16k.len() as u64 ^ 0x5bd1_e995);
+        let wav = wav_pcm16(pcm_16k);
         let mut fields: Vec<(&str, &str)> =
             vec![("model", self.model.as_str()), ("response_format", "json")];
         if let Some(l) = language.filter(|l| !l.is_empty() && *l != "auto") {
@@ -89,7 +109,33 @@ impl FinalPass {
         if let Some(p) = prompt.filter(|p| !p.trim().is_empty()) {
             fields.push(("prompt", p));
         }
-        let body = multipart_body(&boundary, &fields, &wav_pcm16(pcm_16k));
+        let with_logprobs = scored && self.logprobs.load(Ordering::Relaxed);
+        if with_logprobs {
+            let mut scored_fields = fields.clone();
+            scored_fields.push(("include[]", "logprobs"));
+            match self.request(&scored_fields, &wav).await {
+                Ok(json) => return transcript(&json),
+                Err(Some(status)) if status == reqwest::StatusCode::BAD_REQUEST => {
+                    warn!(model = %self.model, "final transcription: logprobs rejected, turned off");
+                    self.logprobs.store(false, Ordering::Relaxed);
+                }
+                Err(_) => return None,
+            }
+        }
+        self.request(&fields, &wav)
+            .await
+            .ok()
+            .and_then(|j| transcript(&j))
+    }
+
+    /// One request; `Err(Some(status))` when the endpoint answered with an error status.
+    async fn request(
+        &self,
+        fields: &[(&str, &str)],
+        wav: &[u8],
+    ) -> Result<serde_json::Value, Option<reqwest::StatusCode>> {
+        let boundary = format!("warptalk-{:016x}", wav.len() as u64 ^ 0x5bd1_e995);
+        let body = multipart_body(&boundary, fields, wav);
         let res = self
             .client
             .post(&self.url)
@@ -105,18 +151,43 @@ impl FinalPass {
             Ok(r) => r,
             Err(e) => {
                 debug!(error = %e, "final transcription request failed");
-                return None;
+                return Err(None);
             }
         };
         if !res.status().is_success() {
             debug!(status = %res.status(), "final transcription rejected");
-            return None;
+            return Err(Some(res.status()));
         }
-        let json: serde_json::Value = res.json().await.ok()?;
-        json.get("text")
-            .and_then(|t| t.as_str())
-            .and_then(clean_text)
+        res.json().await.map_err(|_| None)
     }
+}
+
+/// A transcription and how sure the model was of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Transcript {
+    pub text: String,
+    /// Mean token logprob; `None` when the model returned none.
+    pub avg_logprob: Option<f32>,
+}
+
+/// Text and mean token logprob of a transcription response.
+fn transcript(json: &serde_json::Value) -> Option<Transcript> {
+    let text = json
+        .get("text")
+        .and_then(|t| t.as_str())
+        .and_then(clean_text)?;
+    let lps: Vec<f64> = json
+        .get("logprobs")
+        .and_then(|l| l.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.get("logprob").and_then(serde_json::Value::as_f64))
+                .collect()
+        })
+        .unwrap_or_default();
+    let avg_logprob =
+        (!lps.is_empty()).then(|| (lps.iter().sum::<f64>() / lps.len() as f64) as f32);
+    Some(Transcript { text, avg_logprob })
 }
 
 /// Whether the final text may replace the live segments of the turn.
@@ -263,6 +334,19 @@ fn multipart_body(boundary: &str, fields: &[(&str, &str)], wav: &[u8]) -> Vec<u8
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_carries_the_mean_logprob() {
+        let json = serde_json::json!({
+            "text": " Hallo. ",
+            "logprobs": [{"token": "Hal", "logprob": -1.0}, {"token": "lo.", "logprob": -0.5}]
+        });
+        let t = transcript(&json).unwrap();
+        assert_eq!(t.text, "Hallo.");
+        assert!((t.avg_logprob.unwrap() + 0.75).abs() < 1e-6);
+        let plain = transcript(&serde_json::json!({"text": "Hi there"})).unwrap();
+        assert_eq!(plain.avg_logprob, None);
+    }
 
     #[test]
     fn accepts_a_corrected_turn() {

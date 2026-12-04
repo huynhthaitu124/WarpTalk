@@ -4,6 +4,32 @@ pub const SAMPLE_RATE_HZ: u32 = 16_000;
 pub const FRAME_MS: u32 = 32;
 pub const FRAME_SAMPLES: usize = 512;
 const SAMPLES_PER_MS: u64 = 16;
+/// On the cap, the cut moves back to the quietest frame within this last stretch of the chunk
+/// (a breath or a gap between words) instead of falling mid-word on the frame that reached the
+/// cap; the audio after the cut opens the next chunk. Coherent pieces need no repair downstream.
+pub const CAP_SEARCH_MS: u32 = 2000;
+
+/// Where to cut a capped chunk: the start of the quietest frame-sized window in the last
+/// `search` samples (stepping half a frame), ties going to the latest one. Never cuts the
+/// chunk below half its length.
+fn quietest_cut(buf: &[f32], search: usize) -> usize {
+    let len = buf.len();
+    let search = search.min(len / 2);
+    if search < FRAME_SAMPLES {
+        return len;
+    }
+    let step = FRAME_SAMPLES / 2;
+    let mut best = (f32::INFINITY, len);
+    let mut start = len - search;
+    while start + FRAME_SAMPLES <= len {
+        let level = rms(&buf[start..start + FRAME_SAMPLES]);
+        if level <= best.0 {
+            best = (level, start + FRAME_SAMPLES / 2);
+        }
+        start += step;
+    }
+    best.1
+}
 
 /// Root-mean-square level (empty input is 0).
 pub(crate) fn rms(samples: &[f32]) -> f32 {
@@ -123,8 +149,9 @@ impl PreRing {
 ///   `< short_turn_speech` -> 864 ms, otherwise 576 ms;
 /// - silence counted beyond the base (576 ms) hangover is a decision window and is trimmed;
 /// - the cap counts the whole buffer (pre-speech padding included) and fires on a speech frame;
-/// - after the cap the speaker is still speaking: a new chunk starts empty and its speech
-///   counter restarts at zero;
+///   the chunk is cut at the quietest frame of its last [`CAP_SEARCH_MS`];
+/// - after the cap the speaker is still speaking: the audio after the cut opens the next chunk
+///   (already streamed live, counted as its speech);
 /// - gates run on the closed chunk: min speech, absolute floor on `rms / sqrt(speech share)`,
 ///   then the per-speaker relative floor. Live frames are never gated.
 pub struct Endpointer {
@@ -246,7 +273,7 @@ impl Endpointer {
             self.streamed = self.buffer.len();
 
             if self.buffer.len() >= self.cap_samples {
-                self.finalize(EndReason::Cap, &mut events);
+                self.cut_at_cap(&mut events);
             }
         } else if self.speaking {
             self.buffer.extend_from_slice(frame);
@@ -259,6 +286,18 @@ impl Endpointer {
             self.pre_ring.push(frame);
         }
         events
+    }
+
+    /// Closes the capped chunk at its quietest late frame and carries the rest over.
+    fn cut_at_cap(&mut self, events: &mut Vec<EndpointEvent>) {
+        let search = (u64::from(CAP_SEARCH_MS) * SAMPLES_PER_MS) as usize;
+        let cut = quietest_cut(&self.buffer, search);
+        let carry = self.buffer.split_off(cut);
+        self.speech_samples = self.speech_samples.saturating_sub(carry.len());
+        self.finalize(EndReason::Cap, events);
+        self.buffer.extend_from_slice(&carry);
+        self.streamed = self.buffer.len();
+        self.speech_samples = carry.len();
     }
 
     /// Hangover that applies right now: the ladder rung for the speech so far, shortened to the
@@ -529,7 +568,10 @@ mod tests {
     fn cap_at_6000_counts_padding_and_continues() {
         let mut g = Gen::new();
         g.silence(640).tone(9000, 0.3).silence(1600);
-        let mut ep = Endpointer::new(EndpointerConfig::default());
+        let mut ep = Endpointer::new(EndpointerConfig {
+            chunk_duration_ms: 6000,
+            ..EndpointerConfig::default()
+        });
         let ev = run(&mut ep, &g);
         let e = ends(&ev);
         assert!(e.len() >= 2, "{ev:?}");
@@ -540,12 +582,80 @@ mod tests {
             unreachable!()
         };
         assert_eq!(*reason, EndReason::Cap);
-        // 384 ms pre-speech counts: cap fires on the first frame reaching 6000 ms.
-        assert!((6000..6000 + FRAME_MS).contains(total_ms), "{total_ms}");
+        // 384 ms pre-speech counts: the cap fires on the first frame reaching 6000 ms and the
+        // cut moves back at most CAP_SEARCH_MS to the quietest frame.
+        assert!(
+            (6000 - CAP_SEARCH_MS..6000 + FRAME_MS).contains(total_ms),
+            "{total_ms}"
+        );
         let EndpointEvent::UtteranceEnd { reason, .. } = e[e.len() - 1] else {
             unreachable!()
         };
         assert_eq!(*reason, EndReason::Silence);
+    }
+
+    #[test]
+    fn cap_cuts_at_the_quietest_late_frame_and_carries_the_rest() {
+        // 384 ms padding + 4800 ms speech, a 64 ms dip (still above the release threshold:
+        // the speaker did not stop), then speech on past the cap.
+        let mut g = Gen::new();
+        g.silence(640)
+            .tone(4800, 0.3)
+            .tone(64, 0.02)
+            .tone(3000, 0.3)
+            .silence(1600);
+        let mut ep = Endpointer::new(EndpointerConfig {
+            chunk_duration_ms: 6000,
+            ..EndpointerConfig::default()
+        });
+        let mut ev = Vec::new();
+        for f in &g.frames {
+            ev.extend(ep.push(f, if rms(f) > 0.005 { 0.9 } else { 0.0 }));
+        }
+        let e = ends(&ev);
+        assert_eq!(e.len(), 2, "{ev:?}");
+        let EndpointEvent::UtteranceEnd {
+            reason,
+            total_ms,
+            audio,
+            ..
+        } = e[0]
+        else {
+            unreachable!()
+        };
+        assert_eq!(*reason, EndReason::Cap);
+        // Cut inside the dip (384 + 4800 .. + 64), not at 6000.
+        assert!((5184..=5248 + FRAME_MS).contains(total_ms), "{total_ms}");
+        let EndpointEvent::UtteranceEnd {
+            audio: rest,
+            total_ms: rest_ms,
+            ..
+        } = e[1]
+        else {
+            unreachable!()
+        };
+        // Nothing lost or duplicated across the cut (the trailing silence trim aside).
+        let sent = audio.len() + rest.len();
+        let spoken = (384 + 4800 + 64 + 3000) * 16;
+        assert!(
+            sent >= spoken && sent <= spoken + 576 * 16 + FRAME_SAMPLES,
+            "{sent} vs {spoken}"
+        );
+        assert!(*rest_ms > 3000, "{rest_ms}");
+    }
+
+    #[test]
+    fn quietest_cut_ties_go_to_the_end() {
+        let flat = vec![0.3_f32; 16 * 6000];
+        assert_eq!(
+            quietest_cut(&flat, 16 * 2000),
+            flat.len() - FRAME_SAMPLES / 2
+        );
+        assert_eq!(
+            quietest_cut(&flat[..600], 16 * 2000),
+            600,
+            "too short to search"
+        );
     }
 
     #[test]

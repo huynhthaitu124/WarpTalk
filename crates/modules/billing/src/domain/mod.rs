@@ -22,6 +22,8 @@ pub const UNIT_TOKENS_OUT: &str = "1k_tokens_out";
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
     Stt,
+    /// Machine translation of live captions (pipeline).
+    Mt,
     LlmSuggestion,
     LlmSummary,
     LlmAssistant,
@@ -32,6 +34,7 @@ impl Feature {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Stt => "stt",
+            Self::Mt => "mt",
             Self::LlmSuggestion => "llm_suggestion",
             Self::LlmSummary => "llm_summary",
             Self::LlmAssistant => "llm_assistant",
@@ -42,6 +45,7 @@ impl Feature {
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "stt" => Self::Stt,
+            "mt" => Self::Mt,
             "llm_suggestion" => Self::LlmSuggestion,
             "llm_summary" => Self::LlmSummary,
             "llm_assistant" => Self::LlmAssistant,

@@ -594,6 +594,7 @@ pub async fn run_bench(cfg: BenchConfig) -> BenchReport {
         let mut room_languages = vec!["en".to_string()];
         room_languages.extend(langs.iter().map(|l| (*l).to_string()));
         let snapshot = AudioRoutesSnapshot {
+            workspace_id: None,
             generated_at: Utc::now(),
             room_status: "Active".into(),
             translation_active: true,
